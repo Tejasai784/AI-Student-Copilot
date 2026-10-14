@@ -47,6 +47,15 @@ from models.ai_provider import AIProviderManager
 router = APIRouter(prefix="/api/v1/chat", tags=["Chat & AI Tutor"])
 
 
+def _resolve_user_id(db: Session, user: Optional[User]) -> int:
+    """Returns authenticated user ID or resolves/seeds the default student user ID."""
+    if user and user.id:
+        return user.id
+    from database.crud import ensure_default_user
+    default_user = ensure_default_user(db)
+    return default_user.id if default_user and default_user.id else 1
+
+
 # ============================================================================
 # Synchronous Chat Endpoint (Standard REST)
 # ============================================================================
@@ -58,7 +67,8 @@ def ask_ai_tutor(
     user: Optional[User] = Depends(get_optional_current_user)
 ):
     """Processes an academic query with RAG retrieval and LLM response."""
-    user_id = user.id if user else 1
+    user_id = _resolve_user_id(db, user)
+
 
     # 1. Manage Conversation
     conv = None
@@ -294,7 +304,7 @@ async def stream_chat_get(
     user: Optional[User] = Depends(get_optional_current_user)
 ):
     """Server-Sent Events (SSE) streaming endpoint for AI Tutor (GET query params)."""
-    user_id = user.id if user else 1
+    user_id = _resolve_user_id(db, user)
     return EventSourceResponse(
         _stream_chat_events(
             request=request,
@@ -322,7 +332,7 @@ async def stream_chat_post(
     user: Optional[User] = Depends(get_optional_current_user)
 ):
     """Server-Sent Events (SSE) streaming endpoint for AI Tutor (POST JSON body)."""
-    user_id = user.id if user else 1
+    user_id = _resolve_user_id(db, user)
     return EventSourceResponse(
         _stream_chat_events(
             request=request,
@@ -352,7 +362,7 @@ def list_conversations(
     user: Optional[User] = Depends(get_optional_current_user)
 ):
     """Retrieves all chat conversations for the current student."""
-    user_id = user.id if user else 1
+    user_id = _resolve_user_id(db, user)
     convs = get_conversations(db, user_id=user_id)
     return ApiResponse(
         success=True,
@@ -369,7 +379,7 @@ def create_new_conversation(
     user: Optional[User] = Depends(get_optional_current_user)
 ):
     """Creates a new chat session."""
-    user_id = user.id if user else 1
+    user_id = _resolve_user_id(db, user)
     t = (req.title if req and req.title else title) or "New Conversation"
     s_id = (req.subject_id if req and req.subject_id is not None else subject_id)
     conv = create_conversation(db=db, user_id=user_id, title=t, subject_id=s_id)
@@ -397,7 +407,7 @@ def update_conversation(
     user: Optional[User] = Depends(get_optional_current_user)
 ):
     """Renames or updates an existing chat conversation."""
-    user_id = user.id if user else 1
+    user_id = _resolve_user_id(db, user)
     conv = get_conversation_by_id(db, conversation_id)
     if not conv:
         raise HTTPException(status_code=404, detail="Conversation not found.")
@@ -414,7 +424,7 @@ def remove_conversation(
     user: Optional[User] = Depends(get_optional_current_user)
 ):
     """Deletes a chat conversation and all associated messages."""
-    user_id = user.id if user else 1
+    user_id = _resolve_user_id(db, user)
     conv = get_conversation_by_id(db, conversation_id)
     if not conv:
         raise HTTPException(status_code=404, detail="Conversation not found.")
@@ -422,6 +432,7 @@ def remove_conversation(
         raise HTTPException(status_code=403, detail="Not authorized to delete this conversation.")
     delete_conversation(db, conversation_id)
     return ApiResponse(success=True, data={"deleted": True, "conversation_id": conversation_id})
+
 
 
 @router.get("/conversations/{conversation_id}/messages", response_model=ApiResponse[List[MessageResponse]])

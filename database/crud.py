@@ -357,6 +357,17 @@ def create_goal(
     user_id: Optional[int] = None,
     priority: int = 1
 ) -> Goal:
+    if user_id is not None:
+        user_exists = db.query(User.id).filter(User.id == user_id).first()
+        if not user_exists:
+            default_user = ensure_default_user(db)
+            user_id = default_user.id if default_user else None
+
+    if subject_id is not None:
+        subject_exists = db.query(Subject.id).filter(Subject.id == subject_id).first()
+        if not subject_exists:
+            subject_id = None
+
     goal = Goal(
         title=title.strip(),
         objective=objective.strip(),
@@ -373,6 +384,7 @@ def create_goal(
     db.flush()
     logger.info(f"Created goal: {goal.title} (ID: {goal.id})")
     return goal
+
 
 def get_goals(db: Session, user_id: Optional[int] = None, status: Optional[str] = None) -> List[Goal]:
     query = db.query(Goal)
@@ -453,6 +465,19 @@ def toggle_task_completion(db: Session, task_id: int) -> Optional[Task]:
 # ============================================================================
 
 def create_conversation(db: Session, title: str = "New Conversation", user_id: Optional[int] = None, subject_id: Optional[int] = None) -> Conversation:
+    # Ensure user exists for foreign key constraint
+    if user_id is not None:
+        user_exists = db.query(User.id).filter(User.id == user_id).first()
+        if not user_exists:
+            default_user = ensure_default_user(db)
+            user_id = default_user.id if default_user else None
+
+    # Ensure subject exists if subject_id is provided
+    if subject_id is not None:
+        subject_exists = db.query(Subject.id).filter(Subject.id == subject_id).first()
+        if not subject_exists:
+            subject_id = None
+
     conv = Conversation(
         title=title,
         user_id=user_id,
@@ -461,6 +486,7 @@ def create_conversation(db: Session, title: str = "New Conversation", user_id: O
     db.add(conv)
     db.flush()
     return conv
+
 
 def get_conversations(db: Session, user_id: Optional[int] = None, limit: int = 20) -> List[Conversation]:
     query = db.query(Conversation)
@@ -534,6 +560,12 @@ def save_memory(
     is_sensitive: bool = False,
     user_id: Optional[int] = None
 ) -> Memory:
+    if user_id is not None:
+        user_exists = db.query(User.id).filter(User.id == user_id).first()
+        if not user_exists:
+            default_user = ensure_default_user(db)
+            user_id = default_user.id if default_user else None
+
     existing = db.query(Memory).filter(Memory.key == key.strip()).first()
     if existing:
         existing.value = value.strip()
@@ -542,6 +574,8 @@ def save_memory(
         existing.confidence = confidence
         existing.importance = importance
         existing.is_sensitive = is_sensitive
+        if user_id is not None:
+            existing.user_id = user_id
         db.flush()
         return existing
     mem = Memory(
@@ -557,6 +591,7 @@ def save_memory(
     db.add(mem)
     db.flush()
     return mem
+
 
 def get_memories(
     db: Session,
@@ -667,3 +702,70 @@ def save_evaluation(
 
 def get_agent_runs(db: Session, limit: int = 20) -> List[AgentRun]:
     return db.query(AgentRun).order_by(AgentRun.started_at.desc()).limit(limit).all()
+
+
+# ============================================================================
+# User CRUD & Default User Seeding
+# ============================================================================
+
+def get_user_by_id(db: Session, user_id: int) -> Optional[User]:
+    """Retrieves a user by primary key ID."""
+    return db.query(User).filter(User.id == user_id).first()
+
+
+def get_user_by_username(db: Session, username: str) -> Optional[User]:
+    """Retrieves a user by username."""
+    return db.query(User).filter(User.username == username.strip()).first()
+
+
+def ensure_default_user(db: Session) -> User:
+    """Ensures a default student user (id=1) exists in the database.
+
+    This guarantees foreign key integrity for conversations, memories, goals,
+    and profile records when the application runs in single-user or demo mode.
+    """
+    user = db.query(User).filter(User.id == 1).first()
+    if user:
+        return user
+
+    user = db.query(User).filter(User.username == "student").first()
+    if user:
+        return user
+
+    profile = db.query(StudentProfile).first()
+    name = profile.name if profile and profile.name else "Student"
+
+    from backend.security import hash_password
+    try:
+        user = User(
+            id=1,
+            username="student",
+            email="student@ai-copilot.local",
+            full_name=name,
+            hashed_password=hash_password("Copilot123!"),
+            role="student",
+            is_active=True,
+        )
+        db.add(user)
+        db.flush()
+        logger.info(f"Seeded default student user: id={user.id}, username='{user.username}'.")
+        return user
+    except Exception as e:
+        db.rollback()
+        logger.warning(f"Could not seed default user with id=1 ({e}), attempting auto-generated id fallback.")
+        user = db.query(User).filter(User.id == 1).first()
+        if user:
+            return user
+        user = User(
+            username="student",
+            email="student@ai-copilot.local",
+            full_name=name,
+            hashed_password=hash_password("Copilot123!"),
+            role="student",
+            is_active=True,
+        )
+        db.add(user)
+        db.flush()
+        logger.info(f"Seeded default student user with auto-id: id={user.id}.")
+        return user
+

@@ -27,16 +27,6 @@ if settings.DATABASE_URL.startswith("sqlite"):
 SessionLocal = sessionmaker(autocommit=False, autoflush=False, bind=engine, expire_on_commit=False)
 Base = declarative_base()
 
-def init_db() -> None:
-    """Initializes the database tables."""
-    try:
-        import database.models  # Ensure models are imported before creating tables
-        Base.metadata.create_all(bind=engine)
-        logger.info("Database tables initialized successfully.")
-    except Exception as e:
-        logger.error(f"Failed to initialize database: {e}", exc_info=True)
-        raise
-
 @contextmanager
 def get_db() -> Generator[Session, None, None]:
     """Provide a transactional database session scope."""
@@ -49,3 +39,20 @@ def get_db() -> Generator[Session, None, None]:
         raise
     finally:
         db.close()
+
+
+def init_db() -> None:
+    """Initializes the database tables and ensures default user exists."""
+    try:
+        import database.models  # Ensure models are imported before creating tables
+        Base.metadata.create_all(bind=engine)
+        logger.info("Database tables initialized successfully.")
+
+        # Ensure default student user exists to satisfy foreign key constraints
+        from database.crud import ensure_default_user
+        with get_db() as db:
+            ensure_default_user(db)
+    except Exception as e:
+        logger.error(f"Failed to initialize database: {e}", exc_info=True)
+        raise
+

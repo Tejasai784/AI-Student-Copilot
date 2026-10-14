@@ -43,6 +43,9 @@ def get_current_user(
     if not token:
         # Check if local fallback is allowed for single-user dev mode
         user = db.query(User).filter(User.id == 1).first()
+        if not user:
+            from database.crud import ensure_default_user
+            user = ensure_default_user(db)
         if user:
             return user
         raise credentials_exception
@@ -70,7 +73,11 @@ def get_optional_current_user(
 ) -> Optional[User]:
     """Retrieves current user if token exists, else defaults to local user (id=1)."""
     if not token:
-        return db.query(User).filter(User.id == 1).first()
+        user = db.query(User).filter(User.id == 1).first()
+        if not user:
+            from database.crud import ensure_default_user
+            user = ensure_default_user(db)
+        return user
     try:
         payload = decode_token(token)
         username: str = payload.get("sub")
@@ -80,4 +87,9 @@ def get_optional_current_user(
                 return user
     except Exception:
         pass
-    return db.query(User).filter(User.id == 1).first()
+    user = db.query(User).filter(User.id == 1).first()
+    if not user:
+        from database.crud import ensure_default_user
+        user = ensure_default_user(db)
+    return user
+

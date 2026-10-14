@@ -76,6 +76,34 @@ def test_conversation_crud_lifecycle(client, db_session):
     assert not_found_resp.status_code == 404
 
 
+def test_create_conversation_unauthenticated_foreign_key_safety(client):
+    """Verifies creating conversations unauthenticated with empty body or missing subject never 500s."""
+    # 1. Post with empty body ({}), exactly what frontend sends when clicking '+ New Chat'
+    empty_resp = client.post("/api/v1/chat/conversations", json={})
+    assert empty_resp.status_code == 200
+    empty_data = empty_resp.json()
+    assert empty_data["success"] is True
+    assert empty_data["data"]["title"] == "New Conversation"
+    conv_id = empty_data["data"]["id"]
+
+    # Verify conversation is retrievable via GET
+    get_conv = client.get(f"/api/v1/chat/conversations/{conv_id}")
+    assert get_conv.status_code == 200
+    assert get_conv.json()["data"]["id"] == conv_id
+
+    # 2. Post with non-existent subject_id (e.g. 99999) - should safely set subject_id to None
+    missing_subj_resp = client.post(
+        "/api/v1/chat/conversations",
+        json={"title": "Subject FK Safety Test", "subject_id": 99999}
+    )
+    assert missing_subj_resp.status_code == 200
+    missing_subj_data = missing_subj_resp.json()
+    assert missing_subj_data["success"] is True
+    assert missing_subj_data["data"]["subject_id"] is None
+
+
+
+
 def test_conversation_message_history(client, db_session):
     # Create conversation and add messages directly
     conv_resp = client.post(
@@ -83,6 +111,7 @@ def test_conversation_message_history(client, db_session):
         json={"title": "Message History Test"}
     )
     conv_id = conv_resp.json()["data"]["id"]
+
 
     # Post an ask query
     ask_resp = client.post(
