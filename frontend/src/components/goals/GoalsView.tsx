@@ -26,6 +26,7 @@ export const GoalsView: React.FC = () => {
   // Inspected Goal details
   const [activeGoal, setActiveGoal] = useState<any | null>(null);
   const [loadingGoalDetails, setLoadingGoalDetails] = useState(false);
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
   const loadData = async () => {
     try {
@@ -49,13 +50,14 @@ export const GoalsView: React.FC = () => {
     if (!goalPrompt.trim()) return;
 
     try {
+      setErrorMsg(null);
       setDecomposing(true);
       const newGoal = await api.createGoalFromPrompt(goalPrompt.trim(), selectedSubjectId);
       setGoalPrompt('');
       await loadData();
       await handleInspectGoal(newGoal.id);
     } catch (err: any) {
-      alert(`Goal decomposition failed: ${err.message}`);
+      setErrorMsg(`Goal decomposition failed: ${err.message}`);
     } finally {
       setDecomposing(false);
     }
@@ -63,11 +65,12 @@ export const GoalsView: React.FC = () => {
 
   const handleInspectGoal = async (goalId: number) => {
     try {
+      setErrorMsg(null);
       setLoadingGoalDetails(true);
       const details = await api.getGoal(goalId);
       setActiveGoal(details);
     } catch (err: any) {
-      alert(`Failed to load goal: ${err.message}`);
+      setErrorMsg(`Failed to load goal: ${err.message}`);
     } finally {
       setLoadingGoalDetails(false);
     }
@@ -75,13 +78,14 @@ export const GoalsView: React.FC = () => {
 
   const handleToggleTask = async (taskId: number) => {
     try {
+      setErrorMsg(null);
       await api.toggleGoalTask(taskId);
       if (activeGoal) {
         await handleInspectGoal(activeGoal.id);
       }
       await loadData();
     } catch (err: any) {
-      alert(`Task toggle failed: ${err.message}`);
+      setErrorMsg(`Task toggle failed: ${err.message}`);
     }
   };
 
@@ -98,6 +102,15 @@ export const GoalsView: React.FC = () => {
           </p>
         </div>
       </div>
+
+      {errorMsg && (
+        <div className="p-3.5 rounded-xl bg-weak-rose/10 border border-weak-rose/30 text-weak-rose text-xs flex items-center justify-between gap-2 max-w-4xl mx-auto">
+          <span>{errorMsg}</span>
+          <button type="button" onClick={() => setErrorMsg(null)} className="font-semibold underline">
+            Dismiss
+          </button>
+        </div>
+      )}
 
       {/* Decomposition Input Card */}
       <div className="bg-surface border border-border rounded-2xl p-6 shadow-sm space-y-4 max-w-4xl mx-auto">

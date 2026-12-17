@@ -13,7 +13,13 @@ import {
   Target,
 } from 'lucide-react';
 import { api } from '../../lib/api';
-import { DashboardSummary, Goal, Task } from '../../types';
+import {
+  DashboardSummary,
+  Goal,
+  StudyPlanItem,
+  Subject,
+  WeakTopic,
+} from '../../types';
 
 interface DashboardViewProps {
   onNavigateToChat: () => void;
@@ -28,15 +34,24 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
 }) => {
   const [data, setData] = useState<DashboardSummary | null>(null);
   const [goals, setGoals] = useState<Goal[]>([]);
+  const [studyPlan, setStudyPlan] = useState<StudyPlanItem | null>(null);
+  const [weakTopics, setWeakTopics] = useState<WeakTopic[]>([]);
+  const [subjects, setSubjects] = useState<Subject[]>([]);
   const [loading, setLoading] = useState(true);
 
   useEffect(() => {
     Promise.all([
       api.getDashboard().catch(() => null),
       api.getGoals().catch(() => []),
-    ]).then(([dashData, goalList]) => {
+      api.getCurrentStudyPlan().catch(() => null),
+      api.getWeakTopics().catch(() => []),
+      api.getSubjects().catch(() => []),
+    ]).then(([dashData, goalList, planData, weakList, subjectList]) => {
       if (dashData) setData(dashData);
       if (goalList) setGoals(goalList);
+      if (planData) setStudyPlan(planData);
+      if (weakList) setWeakTopics(weakList);
+      if (subjectList) setSubjects(subjectList);
       setLoading(false);
     });
   }, []);
@@ -48,16 +63,32 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
     return 'Good evening';
   };
 
-  const studentName = data?.student_name || 'M Teja sai';
-  const progressPct = data?.study_progress || 68.5;
+  const studentName = data?.student_name || 'Student';
+  const progressPct = Number(data?.study_progress ?? 0);
   const activeGoal = goals.length > 0 ? goals[0] : null;
-  const pendingTasks = activeGoal?.tasks?.filter((t) => t.status !== 'COMPLETED') || [];
-  const primaryTask = pendingTasks.length > 0 ? pendingTasks[0] : {
-    id: 1,
-    title: 'Revise Core Fundamentals & Syntax in Python',
-    effort_minutes: 45,
-    status: 'PENDING',
-  };
+  const pendingGoalTasks = activeGoal?.tasks?.filter((t) => t.status !== 'COMPLETED') || [];
+  const pendingPlanTasks = studyPlan?.tasks?.filter((t) => t.status !== 'COMPLETED') || [];
+  const primaryTask =
+    pendingGoalTasks.length > 0
+      ? pendingGoalTasks[0]
+      : pendingPlanTasks.length > 0
+      ? {
+          id: pendingPlanTasks[0].id,
+          title: pendingPlanTasks[0].title,
+          effort_minutes: pendingPlanTasks[0].duration_minutes || 45,
+          status: pendingPlanTasks[0].status,
+        }
+      : {
+          id: 0,
+          title:
+            subjects.length === 0
+              ? 'Load starter courses or upload study materials to personalize your workspace'
+              : 'Ask the AI Tutor a question or run a targeted practice quiz',
+          effort_minutes: 30,
+          status: 'PENDING' as const,
+        };
+  const featuredSubject = subjects.length > 0 ? subjects[0] : null;
+  const planPreviewTasks = (studyPlan?.tasks || []).slice(0, 4);
 
   // SVG Circle calculation for progress ring
   const radius = 42;
@@ -73,13 +104,21 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
             {getGreeting()}, {studentName}.
           </h2>
           <p className="text-sm text-ink-muted mt-1">
-            You have <strong className="text-ink font-semibold">3 hours</strong> planned today. Your next major milestone is in <strong className="text-focus font-semibold">7 days</strong>.
+            {loading ? (
+              'Syncing live academic telemetry...'
+            ) : (
+              <>
+                Tracking <strong className="text-ink font-semibold">{data?.total_subjects ?? 0} subjects</strong>,{' '}
+                <strong className="text-ink font-semibold">{data?.total_materials ?? 0} study docs</strong>, and{' '}
+                <strong className="text-focus font-semibold">{data?.pending_tasks_today ?? 0} tasks today</strong>.
+              </>
+            )}
           </p>
         </div>
         <div className="flex items-center gap-3">
           <div className="flex items-center gap-2 px-3 py-1.5 rounded-full bg-spark/15 text-spark border border-spark/30 text-xs font-semibold">
             <Flame size={15} />
-            <span>4-Day Study Streak</span>
+            <span>Quiz Accuracy: {(data?.quiz_accuracy ?? 0).toFixed(1)}%</span>
           </div>
         </div>
       </div>
@@ -160,37 +199,66 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
           </div>
         </div>
 
-        {/* Upcoming Exam Card (1 col) */}
+        {/* Featured Course Progress Card (1 col) */}
         <div className="rounded-2xl bg-surface border border-border p-6 shadow-sm flex flex-col justify-between">
           <div>
             <div className="flex items-center justify-between mb-3">
               <span className="text-xs font-bold uppercase tracking-wider text-ink-muted font-mono">
-                Approaching Exam
+                Active Course Focus
               </span>
-              <span className="px-2 py-0.5 rounded text-[11px] font-bold bg-weak/15 text-weak">
-                High Stakes
+              <span className="px-2 py-0.5 rounded text-[11px] font-bold bg-focus/15 text-focus">
+                {data?.total_attempts ?? 0} Quizzes
               </span>
             </div>
 
-            <h3 className="font-heading font-bold text-lg text-ink">
-              Python Programming (CS302)
-            </h3>
-            <p className="text-xs text-ink-muted mt-1">Final Comprehensive Assessment</p>
+            {featuredSubject ? (
+              <>
+                <h3 className="font-heading font-bold text-lg text-ink">
+                  {featuredSubject.name} ({featuredSubject.code})
+                </h3>
+                <p className="text-xs text-ink-muted mt-1">
+                  {featuredSubject.description || `${featuredSubject.semester} Curriculum`}
+                </p>
 
-            <div className="mt-6 p-4 rounded-xl bg-canvas border border-border/80 space-y-3">
-              <div className="flex items-center justify-between text-xs">
-                <span className="text-ink-muted">Countdown:</span>
-                <span className="font-bold text-weak font-heading text-sm">7 Days Left</span>
-              </div>
-              <div className="flex items-center justify-between text-xs">
-                <span className="text-ink-muted">Target Score:</span>
-                <span className="font-bold text-good font-heading text-sm">90% (Grade A)</span>
-              </div>
-              <div className="flex items-center justify-between text-xs">
-                <span className="text-ink-muted">Units Covered:</span>
-                <span className="font-semibold text-ink">4 of 5 Units</span>
-              </div>
-            </div>
+                <div className="mt-6 p-4 rounded-xl bg-canvas border border-border/80 space-y-3">
+                  <div className="flex items-center justify-between text-xs">
+                    <span className="text-ink-muted">Course Progress:</span>
+                    <span className="font-bold text-focus font-heading text-sm">
+                      {(featuredSubject.progress_percentage ?? 0).toFixed(0)}%
+                    </span>
+                  </div>
+                  <div className="flex items-center justify-between text-xs">
+                    <span className="text-ink-muted">Completed Topics:</span>
+                    <span className="font-bold text-good font-heading text-sm">
+                      {featuredSubject.completed_topics ?? 0} / {featuredSubject.topics_count ?? 0}
+                    </span>
+                  </div>
+                  <div className="flex items-center justify-between text-xs">
+                    <span className="text-ink-muted">Indexed Docs:</span>
+                    <span className="font-semibold text-ink">{data?.total_materials ?? 0} Files</span>
+                  </div>
+                </div>
+              </>
+            ) : (
+              <>
+                <h3 className="font-heading font-bold text-lg text-ink">
+                  Ready to Configure Courses
+                </h3>
+                <p className="text-xs text-ink-muted mt-1">
+                  Add subjects in Syllabus &amp; Topics or jump straight into a General Topics practice quiz.
+                </p>
+                <div className="mt-6 p-4 rounded-xl bg-canvas border border-border/80 space-y-2 text-xs text-ink-muted">
+                  <div className="flex items-center justify-between">
+                    <span>Quiz Attempts:</span>
+                    <span className="font-bold text-ink">{data?.total_attempts ?? 0}</span>
+                  </div>
+                  <div className="flex items-center justify-between">
+                    <span>Materials Indexed:</span>
+                    <span className="font-bold text-ink">{data?.total_materials ?? 0}</span>
+                  </div>
+                </div>
+              </>
+            )}
           </div>
 
           <div className="mt-6 pt-4 border-t border-border/60">
@@ -199,7 +267,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
               className="w-full py-2 rounded-lg bg-surface-muted hover:bg-surface-muted/80 text-ink text-xs font-semibold transition-colors flex items-center justify-center gap-1.5"
             >
               <Award size={14} className="text-focus" />
-              <span>Launch Mock Exam Diagnostic</span>
+              <span>Launch Practice Quiz</span>
             </button>
           </div>
         </div>
@@ -212,9 +280,9 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
           <div className="flex items-center justify-between mb-4">
             <div>
               <h3 className="font-heading font-bold text-base md:text-lg text-ink">
-                7-Day Adaptive Study Agenda
+                Adaptive Study Agenda
               </h3>
-              <p className="text-xs text-ink-muted">Sequential tasks dynamically balanced by difficulty</p>
+              <p className="text-xs text-ink-muted">Live schedule generated from your courses and exam goals</p>
             </div>
             <button
               onClick={onNavigateToPlanner}
@@ -226,33 +294,40 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
           </div>
 
           <div className="space-y-3 mt-4">
-            {[
-              { day: 'Day 1', title: 'Syllabus Inspection & Concept Review', status: 'COMPLETED', time: '60 min', tag: 'Syntax' },
-              { day: 'Day 2', title: 'Deep Dive: Core Algorithms & Data Structures', status: 'IN_PROGRESS', time: '90 min', tag: 'Logic' },
-              { day: 'Day 3', title: 'Diagnostic Mock Assessment & Error Analysis', status: 'PENDING', time: '60 min', tag: 'Exam' },
-              { day: 'Day 4', title: 'Targeted Remediation on Weak Topics', status: 'PENDING', time: '45 min', tag: 'Remediation' },
-            ].map((task, idx) => (
-              <div
-                key={idx}
-                className="flex items-center justify-between p-3.5 rounded-xl bg-canvas border border-border/60 hover:border-focus/40 transition-colors"
-              >
-                <div className="flex items-center gap-3">
-                  <div className={`p-1 rounded-full ${task.status === 'COMPLETED' ? 'text-good bg-good/15' : 'text-ink-muted bg-surface'}`}>
-                    <CheckCircle2 size={16} />
-                  </div>
-                  <div>
-                    <div className="flex items-center gap-2">
-                      <span className="text-xs font-bold font-mono text-ink-muted">{task.day}</span>
-                      <span className="text-xs font-semibold px-2 py-0.5 rounded bg-surface border border-border text-ink">
-                        {task.tag}
-                      </span>
+            {planPreviewTasks.length > 0 ? (
+              planPreviewTasks.map((task) => (
+                <div
+                  key={task.id}
+                  className="flex items-center justify-between p-3.5 rounded-xl bg-canvas border border-border/60 hover:border-focus/40 transition-colors"
+                >
+                  <div className="flex items-center gap-3">
+                    <div className={`p-1 rounded-full ${task.status === 'COMPLETED' ? 'text-good bg-good/15' : 'text-ink-muted bg-surface'}`}>
+                      <CheckCircle2 size={16} />
                     </div>
-                    <p className="text-sm font-medium text-ink mt-0.5">{task.title}</p>
+                    <div>
+                      <div className="flex items-center gap-2">
+                        <span className="text-xs font-bold font-mono text-ink-muted">{task.scheduled_date || 'Scheduled'}</span>
+                        <span className="text-xs font-semibold px-2 py-0.5 rounded bg-surface border border-border text-ink">
+                          {task.task_type || 'STUDY'}
+                        </span>
+                      </div>
+                      <p className="text-sm font-medium text-ink mt-0.5">{task.title}</p>
+                    </div>
                   </div>
+                  <span className="text-xs text-ink-muted font-mono">{task.duration_minutes || 45} min</span>
                 </div>
-                <span className="text-xs text-ink-muted font-mono">{task.time}</span>
+              ))
+            ) : (
+              <div className="p-6 rounded-xl bg-canvas border border-dashed border-border text-center space-y-2">
+                <p className="text-xs text-ink-muted">No adaptive study plan generated yet.</p>
+                <button
+                  onClick={onNavigateToPlanner}
+                  className="px-4 py-1.5 rounded-lg bg-focus text-white text-xs font-semibold hover:bg-focus-hover transition-colors"
+                >
+                  Generate Study Plan
+                </button>
               </div>
-            ))}
+            )}
           </div>
         </div>
 
@@ -270,26 +345,30 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
             </div>
 
             <p className="text-xs text-ink-muted mb-4">
-              Identified by autonomous Critic & Exam agents from missed questions:
+              Detected automatically from graded quizzes and mock exam results:
             </p>
 
             <div className="space-y-3">
-              {[
-                { topic: 'Recursion Depth & Stack Limits', level: 'Critical (40%)', action: '3 drills' },
-                { topic: 'Dictionary Hashing & Mutability', level: 'Moderate (65%)', action: '2 drills' },
-                { topic: 'Exception Hierarchy', level: 'Mild (78%)', action: '1 drill' },
-              ].map((w, i) => (
-                <div key={i} className="p-3 rounded-xl bg-weak/5 border border-weak/20 space-y-1">
-                  <div className="flex items-center justify-between">
-                    <span className="text-xs font-semibold text-ink">{w.topic}</span>
-                    <span className="text-[10px] font-bold text-weak uppercase">{w.level}</span>
+              {weakTopics.length > 0 ? (
+                weakTopics.slice(0, 3).map((w, i) => (
+                  <div key={i} className="p-3 rounded-xl bg-weak/5 border border-weak/20 space-y-1">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-xs font-semibold text-ink truncate">{w.topic_name}</span>
+                      <span className="text-[10px] font-bold text-weak uppercase flex-shrink-0">
+                        {Math.round((w.failure_rate ?? 0) * 100)}% miss
+                      </span>
+                    </div>
+                    <div className="flex items-center justify-between text-[11px] text-ink-muted">
+                      <span>{w.subject_name || 'General'}</span>
+                      <span className="text-focus font-medium">{w.attempts_count || 1} attempts</span>
+                    </div>
                   </div>
-                  <div className="flex items-center justify-between text-[11px] text-ink-muted">
-                    <span>Target practice recommended</span>
-                    <span className="text-focus font-medium">{w.action}</span>
-                  </div>
+                ))
+              ) : (
+                <div className="p-4 rounded-xl bg-canvas border border-border text-xs text-ink-muted text-center">
+                  No weak topics detected yet. Complete quizzes to analyze conceptual gaps.
                 </div>
-              ))}
+              )}
             </div>
           </div>
 

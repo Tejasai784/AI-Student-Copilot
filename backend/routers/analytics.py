@@ -23,10 +23,12 @@ def get_performance_analytics(
     user: Optional[User] = Depends(get_optional_current_user)
 ):
     """Retrieves aggregated performance analytics, accuracy trends, and subject mastery."""
-    perf = compute_performance(db)
-    # Enrich with canonical aliases for frontend and test suite
-    perf["average_percentage"] = round(float(perf.get("overall_accuracy", 0.0)) * 100.0, 1)
-    perf["accuracy_rate"] = float(perf.get("overall_accuracy", 0.0))
+    user_id = user.id if user else 1
+    perf = compute_performance(db, user_id=user_id)
+    # Enrich with canonical aliases for frontend (accuracy_rate is 0-1, average_percentage is 0-100)
+    overall_pct = float(perf.get("overall_accuracy", 0.0))
+    perf["average_percentage"] = round(overall_pct, 1)
+    perf["accuracy_rate"] = round(overall_pct / 100.0, 4)
     perf["total_exams"] = int(perf.get("total_attempts", 0))
     perf["total_questions_answered"] = sum(
         t.get("n", 0) for t in perf.get("topic_mastery", [])
@@ -40,7 +42,8 @@ def get_weak_topics_list(
     user: Optional[User] = Depends(get_optional_current_user)
 ):
     """Detects weak academic topics requiring targeted revision based on exam performance."""
-    weak = detect_weak_topics(db)
+    user_id = user.id if user else 1
+    weak = detect_weak_topics(db, user_id=user_id)
     return ApiResponse(success=True, data=weak)
 
 
@@ -50,5 +53,6 @@ def get_knowledge_map(
     user: Optional[User] = Depends(get_optional_current_user)
 ):
     """Builds a subject/topic mastery graph representing the student's knowledge map."""
-    km = generate_knowledge_map(db)
+    user_id = user.id if user else 1
+    km = generate_knowledge_map(db, user_id=user_id)
     return ApiResponse(success=True, data=km)

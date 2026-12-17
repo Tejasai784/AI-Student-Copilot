@@ -16,9 +16,16 @@ import {
   Clock,
   Activity,
   Layers,
+  Mic,
+  MicOff,
+  Volume2,
+  VolumeX,
+  Radio,
+  Loader2,
 } from 'lucide-react';
 import { api } from '../../lib/api';
 import { streamChat } from '../../lib/streaming';
+import { useVoiceAssistant } from '../../hooks/useVoiceAssistant';
 import { Conversation, Message, CitationItem, Subject } from '../../types';
 
 export const ChatView: React.FC = () => {
@@ -36,6 +43,7 @@ export const ChatView: React.FC = () => {
   const [streamTokens, setStreamTokens] = useState<string>('');
   const [streamSources, setStreamSources] = useState<CitationItem[]>([]);
   const [streamProviderNotice, setStreamProviderNotice] = useState<string | null>(null);
+  const [chatError, setChatError] = useState<string | null>(null);
   const [expandedTraceId, setExpandedTraceId] = useState<number | null>(null);
 
   // Citations Drawer
@@ -43,6 +51,29 @@ export const ChatView: React.FC = () => {
 
   const abortControllerRef = useRef<AbortController | null>(null);
   const messagesEndRef = useRef<HTMLDivElement>(null);
+  const sendFnRef = useRef<(overrideText?: string) => void>(() => {});
+  const autoSpeakRef = useRef(false);
+
+  const activeSubjectName = subjects.find((s) => s.id === selectedSubjectId)?.name;
+
+  const voice = useVoiceAssistant({
+    contextHint: activeSubjectName || 'Computer Science and Academic Studies',
+    onTranscriptUpdate: (text, isFinal) => {
+      if (isFinal) {
+        setInputQuestion((prev) => {
+          const base = prev.trim();
+          if (!base) return text;
+          if (base.endsWith(text)) return base;
+          return `${base} ${text}`;
+        });
+      }
+    },
+    onAutoSendFinal: (finalText) => {
+      sendFnRef.current(finalText);
+    },
+  });
+
+  autoSpeakRef.current = voice.autoSpeak;
 
   // Load conversations and subjects on mount
   useEffect(() => {
@@ -109,16 +140,26 @@ export const ChatView: React.FC = () => {
     messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' });
   }, [messages, streamTokens]);
 
-  const handleSend = async () => {
-    const q = inputQuestion.trim();
+  const handleSend = async (overrideText?: string) => {
+    const q = (overrideText ?? inputQuestion).trim();
     if (!q || isStreaming) return;
 
-    setInputQuestion('');
+    voice.stopSpeaking();
+    setChatError(null);
+    if (overrideText === undefined) {
+      setInputQuestion('');
+    } else {
+      setInputQuestion('');
+    }
     setIsStreaming(true);
     setStreamTokens('');
     setStreamSources([]);
     setStreamStage('Initializing tutor...');
     setStreamProviderNotice(null);
+
+    if (autoSpeakRef.current) {
+      voice.beginStreamSpeech('streaming-active');
+    }
 
     // Create optimistic user message
     const tempUserMsg: Message = {
@@ -155,20 +196,27 @@ export const ChatView: React.FC = () => {
           onToken: (text) => {
             accumulatedTokens += text;
             setStreamTokens(accumulatedTokens);
+            if (autoSpeakRef.current) {
+              voice.pushStreamSpeech(accumulatedTokens, false);
+            }
           },
           onProviderSwitch: (fromP, toP, reason) => {
             setStreamProviderNotice(`Model adjusted: switched from ${fromP} to ${toP} (${reason})`);
             accumulatedTokens = ''; // Reset partial text per Amendment 4
             setStreamTokens('');
+            if (autoSpeakRef.current) {
+              voice.beginStreamSpeech('streaming-active');
+            }
           },
           onDone: (info) => {
             if (!activeConvId) {
               setActiveConvId(info.conversationId);
               loadConversations();
             }
+            const msgId = info.messageId || Date.now();
             // Add permanent assistant message
             const assistantMsg: Message = {
-              id: info.messageId || Date.now(),
+              id: msgId,
               conversation_id: info.conversationId,
               role: 'assistant',
               content: accumulatedTokens,
@@ -178,6 +226,9 @@ export const ChatView: React.FC = () => {
             };
             setMessages((prev) => [...prev, assistantMsg]);
             setStreamTokens('');
+            if (autoSpeakRef.current && accumulatedTokens.trim()) {
+              voice.pushStreamSpeech(accumulatedTokens, true);
+            }
           },
           onError: async (err) => {
             console.error('Stream error, attempting direct chat API fallback:', err);
@@ -193,8 +244,9 @@ export const ChatView: React.FC = () => {
                 setActiveConvId(directResp.conversation_id);
                 loadConversations();
               }
+              const msgId = Date.now();
               const assistantMsg: Message = {
-                id: Date.now(),
+                id: msgId,
                 conversation_id: directResp.conversation_id,
                 role: 'assistant',
                 content: directResp.answer,
@@ -204,8 +256,12 @@ export const ChatView: React.FC = () => {
               };
               setMessages((prev) => [...prev, assistantMsg]);
               setStreamTokens('');
+              if (autoSpeakRef.current && directResp.answer) {
+                voice.speakMessage(String(msgId), directResp.answer);
+              }
             } catch (fallbackErr: any) {
               console.error('Direct chat API also failed:', fallbackErr);
+              setChatError(fallbackErr?.message || 'Unable to reach AI Tutor service.');
             }
           },
         },
@@ -220,7 +276,12 @@ export const ChatView: React.FC = () => {
     }
   };
 
+  sendFnRef.current = (txt?: string) => {
+    void handleSend(txt);
+  };
+
   const handleStop = () => {
+    voice.stopSpeaking();
     if (abortControllerRef.current) {
       abortControllerRef.current.abort();
       setIsStreaming(false);
@@ -278,38 +339,144 @@ export const ChatView: React.FC = () => {
 
       {/* 2. Main Chat Reading Column (~720px) */}
       <div className="flex-1 flex flex-col h-full overflow-hidden">
-        {/* Top Control Bar */}
-        <div className="h-12 border-b border-border bg-surface px-4 flex items-center justify-between gap-4 flex-shrink-0">
-          <div className="flex items-center gap-3">
-            <span className="text-xs font-semibold text-ink-muted">Subject:</span>
-            <select
-              value={selectedSubjectId || ''}
-              onChange={(e) => setSelectedSubjectId(e.target.value ? Number(e.target.value) : undefined)}
-              className="text-xs rounded-md bg-canvas border border-border px-2.5 py-1 text-ink focus:outline-none focus:border-focus"
-            >
-              <option value="">All Subjects (Cross-Disciplinary)</option>
-              {subjects.map((s) => (
-                <option key={s.id} value={s.id}>
-                  {s.name}
-                </option>
-              ))}
-            </select>
+        {/* Top Control Bar + Voice Assistant Toolbar */}
+        <div className="border-b border-border bg-surface px-4 py-2 flex flex-wrap items-center justify-between gap-2 flex-shrink-0">
+          <div className="flex flex-wrap items-center gap-3">
+            <div className="flex items-center gap-2">
+              <span className="text-xs font-semibold text-ink-muted">Subject:</span>
+              <select
+                value={selectedSubjectId || ''}
+                onChange={(e) => setSelectedSubjectId(e.target.value ? Number(e.target.value) : undefined)}
+                className="text-xs rounded-md bg-canvas border border-border px-2.5 py-1 text-ink focus:outline-none focus:border-focus"
+              >
+                <option value="">All Subjects</option>
+                {subjects.map((s) => (
+                  <option key={s.id} value={s.id}>
+                    {s.name}
+                  </option>
+                ))}
+              </select>
+            </div>
+
+            <div className="flex items-center gap-2">
+              <span className="text-xs font-semibold text-ink-muted">Mode:</span>
+              <select
+                value={style}
+                onChange={(e) => setStyle(e.target.value)}
+                className="text-xs rounded-md bg-canvas border border-border px-2.5 py-1 text-ink focus:outline-none focus:border-focus"
+              >
+                <option value="Simple explanation">Simple explanation</option>
+                <option value="Detailed explanation">Detailed explanation</option>
+                <option value="2-mark answer">2-Mark Exam Answer</option>
+                <option value="5-mark answer">5-Mark Exam Answer</option>
+                <option value="10-mark answer">10-Mark Exam Answer</option>
+                <option value="With examples">With Examples</option>
+              </select>
+            </div>
           </div>
 
-          <div className="flex items-center gap-3">
-            <span className="text-xs font-semibold text-ink-muted">Mode:</span>
-            <select
-              value={style}
-              onChange={(e) => setStyle(e.target.value)}
-              className="text-xs rounded-md bg-canvas border border-border px-2.5 py-1 text-ink focus:outline-none focus:border-focus"
+          {/* Voice Assistant Controls */}
+          <div className="flex flex-wrap items-center gap-2">
+            {/* STT Engine Switcher */}
+            <div className="flex items-center rounded-lg border border-border bg-canvas p-0.5 text-[11px]">
+              <button
+                type="button"
+                onClick={() => voice.setSttMode('browser')}
+                disabled={!voice.browserSttSupported}
+                title={
+                  voice.browserSttSupported
+                    ? 'Low-latency live browser dictation'
+                    : 'Web Speech API not supported in this browser'
+                }
+                className={`px-2 py-1 rounded-md font-medium transition-colors ${
+                  voice.sttMode === 'browser'
+                    ? 'bg-focus text-white'
+                    : 'text-ink-muted hover:text-ink disabled:opacity-40'
+                }`}
+              >
+                Live Mic
+              </button>
+              <button
+                type="button"
+                onClick={() => voice.setSttMode('cloud')}
+                disabled={!voice.cloudSttSupported}
+                title={
+                  voice.cloudSttSupported
+                    ? 'Precision Gemini Multimodal Audio Speech-to-Text'
+                    : 'Configure Gemini/OpenAI key in Settings for cloud transcription'
+                }
+                className={`px-2 py-1 rounded-md font-medium transition-colors ${
+                  voice.sttMode === 'cloud'
+                    ? 'bg-focus text-white'
+                    : 'text-ink-muted hover:text-ink disabled:opacity-40'
+                }`}
+              >
+                Gemini Audio
+              </button>
+            </div>
+
+            {/* Hands-free Auto-Send Toggle */}
+            <button
+              type="button"
+              onClick={() => voice.setAutoSendVoice(!voice.autoSendVoice)}
+              title="Automatically send question when voice dictation finishes"
+              className={`px-2.5 py-1 rounded-lg border text-[11px] font-semibold flex items-center gap-1 transition-colors ${
+                voice.autoSendVoice
+                  ? 'border-focus bg-focus/10 text-focus'
+                  : 'border-border bg-canvas text-ink-muted hover:text-ink'
+              }`}
             >
-              <option value="Simple explanation">Simple explanation</option>
-              <option value="Detailed explanation">Detailed explanation</option>
-              <option value="2-mark answer">2-Mark Exam Answer</option>
-              <option value="5-mark answer">5-Mark Exam Answer</option>
-              <option value="10-mark answer">10-Mark Exam Answer</option>
-              <option value="With examples">With Examples</option>
-            </select>
+              <Radio size={12} />
+              <span>Auto-Send</span>
+            </button>
+
+            {/* Auto-Speak Toggle */}
+            {voice.ttsSupported && (
+              <button
+                type="button"
+                onClick={() => {
+                  const next = !voice.autoSpeak;
+                  voice.setAutoSpeak(next);
+                  if (!next) voice.stopSpeaking();
+                }}
+                title="Automatically read tutor responses aloud"
+                className={`px-2.5 py-1 rounded-lg border text-[11px] font-semibold flex items-center gap-1 transition-colors ${
+                  voice.autoSpeak
+                    ? 'border-good-leaf bg-good-leaf/10 text-good-leaf'
+                    : 'border-border bg-canvas text-ink-muted hover:text-ink'
+                }`}
+              >
+                {voice.autoSpeak ? <Volume2 size={12} /> : <VolumeX size={12} />}
+                <span>Auto-Speak</span>
+              </button>
+            )}
+
+            {/* Playback Speed */}
+            {voice.ttsSupported && (
+              <select
+                aria-label="Speech Speed"
+                value={voice.speechRate}
+                onChange={(e) => voice.setSpeechRate(Number(e.target.value))}
+                className="text-[11px] rounded-md bg-canvas border border-border px-1.5 py-1 text-ink font-mono focus:outline-none"
+              >
+                <option value={0.85}>0.85x</option>
+                <option value={1}>1.0x</option>
+                <option value={1.15}>1.15x</option>
+                <option value={1.35}>1.35x</option>
+              </select>
+            )}
+
+            {/* Active Stop Speaking pill */}
+            {voice.isSpeaking && (
+              <button
+                type="button"
+                onClick={voice.stopSpeaking}
+                className="px-2.5 py-1 rounded-lg bg-weak-rose/15 border border-weak-rose/30 text-weak-rose text-[11px] font-semibold flex items-center gap-1 animate-pulse"
+              >
+                <Square size={11} />
+                <span>Stop Audio</span>
+              </button>
+            )}
           </div>
         </div>
 
@@ -364,15 +531,41 @@ export const ChatView: React.FC = () => {
                         <span className="font-heading font-semibold text-focus">AI Tutor</span>
                         <span>·</span>
                         <span className="font-mono text-[11px]">{m.agent_name || 'Gemini 2.0 Flash'}</span>
-                        {m.citations && m.citations.length > 0 && (
-                          <button
-                            onClick={() => setSelectedCitations(m.citations || [])}
-                            className="ml-auto text-xs text-focus hover:underline flex items-center gap-1 font-semibold"
-                          >
-                            <BookOpen size={13} />
-                            <span>{m.citations.length} Grounded Sources</span>
-                          </button>
-                        )}
+                        <div className="ml-auto flex items-center gap-3">
+                          {voice.ttsSupported && m.content && (
+                            <button
+                              type="button"
+                              onClick={() => voice.speakMessage(String(m.id), m.content)}
+                              className={`text-xs flex items-center gap-1 font-semibold transition-colors ${
+                                voice.speakingMessageId === String(m.id) && voice.isSpeaking
+                                  ? 'text-weak-rose'
+                                  : 'text-ink-muted hover:text-focus'
+                              }`}
+                              title="Listen to response aloud"
+                            >
+                              {voice.speakingMessageId === String(m.id) && voice.isSpeaking ? (
+                                <>
+                                  <Square size={12} />
+                                  <span>Stop</span>
+                                </>
+                              ) : (
+                                <>
+                                  <Volume2 size={13} />
+                                  <span>Listen</span>
+                                </>
+                              )}
+                            </button>
+                          )}
+                          {m.citations && m.citations.length > 0 && (
+                            <button
+                              onClick={() => setSelectedCitations(m.citations || [])}
+                              className="text-xs text-focus hover:underline flex items-center gap-1 font-semibold"
+                            >
+                              <BookOpen size={13} />
+                              <span>{m.citations.length} Grounded Sources</span>
+                            </button>
+                          )}
+                        </div>
                       </div>
 
                       {/* Main Prose Content */}
@@ -391,7 +584,9 @@ export const ChatView: React.FC = () => {
                               className="px-2 py-0.5 rounded-full bg-surface-muted border border-border text-[11px] font-mono text-ink-muted hover:text-focus hover:border-focus/40 flex items-center gap-1 transition-colors"
                             >
                               <span>[{i + 1}]</span>
-                              <span className="truncate max-w-[120px]">{c.document_name}</span>
+                              <span className="truncate max-w-[120px]">
+                                {c.document_name || (c as any).filename || 'Study Material'}
+                              </span>
                               <span className="text-[10px] text-ink-muted/80">p.{c.page_number}</span>
                             </button>
                           ))}
@@ -433,7 +628,7 @@ export const ChatView: React.FC = () => {
                         key={idx}
                         className="px-2 py-0.5 rounded-full bg-surface-muted border border-border text-[11px] font-mono text-ink-muted"
                       >
-                        [{idx + 1}] {s.document_name} (p.{s.page_number})
+                        [{idx + 1}] {s.document_name || (s as any).filename || 'Study Material'} (p.{s.page_number})
                       </span>
                     ))}
                   </div>
@@ -447,7 +642,76 @@ export const ChatView: React.FC = () => {
 
         {/* 3. Floating Bottom Composer */}
         <div className="border-t border-border bg-surface p-3 md:p-4">
-          <div className="max-w-reading mx-auto">
+          <div className="max-w-reading mx-auto space-y-2">
+            {/* Voice Status / Error Strip */}
+            {(voice.isListening || voice.isTranscribing || voice.voiceNotice || voice.voiceError || chatError) && (
+              <div
+                className={`px-3 py-2 rounded-lg text-xs flex items-center justify-between gap-2 border ${
+                  voice.voiceError || chatError
+                    ? 'bg-weak-rose/10 border-weak-rose/30 text-weak-rose'
+                    : 'bg-focus/10 border-focus/30 text-focus'
+                }`}
+              >
+                <div className="flex items-center gap-2 min-w-0">
+                  {voice.isListening ? (
+                    <>
+                      <span className="h-2.5 w-2.5 rounded-full bg-weak-rose animate-ping flex-shrink-0" />
+                      <span className="font-semibold flex-shrink-0">
+                        {voice.sttMode === 'cloud'
+                          ? 'Recording via Gemini Audio — speak now...'
+                          : 'Listening live...'}
+                      </span>
+                      {voice.interimTranscript && (
+                        <span className="truncate italic text-ink">{voice.interimTranscript}</span>
+                      )}
+                      {voice.sttMode === 'cloud' && (
+                        <div className="w-20 h-1.5 rounded-full bg-border overflow-hidden flex-shrink-0">
+                          <div
+                            className="h-full bg-focus transition-all duration-75"
+                            style={{ width: `${Math.round(voice.micLevel * 100)}%` }}
+                          />
+                        </div>
+                      )}
+                    </>
+                  ) : voice.isTranscribing ? (
+                    <>
+                      <Loader2 size={14} className="animate-spin flex-shrink-0" />
+                      <span>Transcribing voice with Gemini Audio...</span>
+                    </>
+                  ) : (
+                    <>
+                      <AlertCircle size={14} className="flex-shrink-0" />
+                      <span>{voice.voiceError || chatError || voice.voiceNotice}</span>
+                    </>
+                  )}
+                </div>
+                <div className="flex items-center gap-2 flex-shrink-0">
+                  {voice.isListening && (
+                    <button
+                      type="button"
+                      onClick={voice.stopListening}
+                      className="px-2.5 py-1 rounded-md bg-focus text-white text-[11px] font-semibold hover:bg-focus-hover transition-colors"
+                    >
+                      {voice.sttMode === 'cloud' ? 'Done & Transcribe' : 'Stop'}
+                    </button>
+                  )}
+                  {!voice.isListening && (voice.voiceError || chatError || voice.voiceNotice) && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        voice.setVoiceError(null);
+                        voice.setVoiceNotice(null);
+                        setChatError(null);
+                      }}
+                      className="text-[11px] font-semibold underline"
+                    >
+                      Dismiss
+                    </button>
+                  )}
+                </div>
+              </div>
+            )}
+
             <div className="relative flex items-center rounded-xl bg-canvas border border-border focus-within:border-focus focus-within:ring-1 focus-within:ring-focus transition-all shadow-sm">
               <textarea
                 value={inputQuestion}
@@ -459,11 +723,35 @@ export const ChatView: React.FC = () => {
                   }
                 }}
                 rows={1}
-                placeholder="Ask a study question, request an exam answer, or cite material..."
-                className="w-full py-3 pl-4 pr-24 bg-transparent text-sm text-ink placeholder:text-ink-muted/70 focus:outline-none resize-none font-sans"
+                placeholder="Ask a study question by typing or using the Voice Mic..."
+                className="w-full py-3 pl-4 pr-28 bg-transparent text-sm text-ink placeholder:text-ink-muted/70 focus:outline-none resize-none font-sans"
               />
 
               <div className="absolute right-2 flex items-center gap-1.5">
+                <button
+                  type="button"
+                  onClick={voice.toggleListening}
+                  disabled={isStreaming || voice.isTranscribing}
+                  title={
+                    voice.isListening
+                      ? 'Stop voice recording'
+                      : `Speak your question (${voice.sttMode === 'cloud' ? 'Gemini Audio' : 'Browser Live Mic'})`
+                  }
+                  className={`p-2 rounded-lg transition-colors ${
+                    voice.isListening
+                      ? 'bg-weak-rose text-white animate-pulse'
+                      : 'bg-surface-muted hover:bg-border text-ink-muted hover:text-ink disabled:opacity-40'
+                  }`}
+                >
+                  {voice.isTranscribing ? (
+                    <Loader2 size={16} className="animate-spin" />
+                  ) : voice.isListening ? (
+                    <MicOff size={16} />
+                  ) : (
+                    <Mic size={16} />
+                  )}
+                </button>
+
                 {isStreaming ? (
                   <button
                     onClick={handleStop}
@@ -474,7 +762,7 @@ export const ChatView: React.FC = () => {
                   </button>
                 ) : (
                   <button
-                    onClick={handleSend}
+                    onClick={() => handleSend()}
                     disabled={!inputQuestion.trim()}
                     className="p-2 rounded-lg bg-focus hover:bg-focus-hover disabled:opacity-40 disabled:hover:bg-focus text-white transition-colors"
                     title="Send message"
@@ -485,7 +773,7 @@ export const ChatView: React.FC = () => {
               </div>
             </div>
             <div className="flex items-center justify-between text-[11px] text-ink-muted mt-2 px-1">
-              <span>Press <kbd className="font-mono bg-surface border px-1 rounded">Enter</kbd> to send, <kbd className="font-mono bg-surface border px-1 rounded">Shift+Enter</kbd> for new line</span>
+              <span>Press <kbd className="font-mono bg-surface border px-1 rounded">Enter</kbd> to send · Click <kbd className="font-mono bg-surface border px-1 rounded">Mic</kbd> to ask by voice</span>
               <span>Grounded on course documents</span>
             </div>
           </div>
@@ -512,7 +800,9 @@ export const ChatView: React.FC = () => {
             {selectedCitations.map((c, i) => (
               <div key={i} className="p-3.5 rounded-xl bg-canvas border border-border space-y-2">
                 <div className="flex items-center justify-between text-xs">
-                  <span className="font-semibold text-ink truncate max-w-[180px]">{c.document_name}</span>
+                  <span className="font-semibold text-ink truncate max-w-[180px]">
+                    {c.document_name || (c as any).filename || 'Study Material'}
+                  </span>
                   <span className="font-mono text-focus font-bold">Page {c.page_number}</span>
                 </div>
                 <blockquote className="text-xs text-ink-muted italic border-l-2 border-focus/40 pl-2 leading-relaxed">

@@ -111,7 +111,8 @@ class DocumentChunk(Base):
     content = Column(Text, nullable=False)
     char_count = Column(Integer, nullable=False)
     vector_id = Column(String(100), nullable=False, index=True)
-    
+    embedding_json = Column(Text, nullable=True)
+
     created_at = Column(DateTime, default=utc_now, nullable=False)
 
     # Relationships

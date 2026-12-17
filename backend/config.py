@@ -1,3 +1,4 @@
+import json
 import os
 from pathlib import Path
 from dotenv import load_dotenv
@@ -70,6 +71,8 @@ def update_env_file(key_values: dict[str, str]) -> None:
     for k, v in key_values.items():
         if v:
             os.environ[k] = v
+        else:
+            os.environ.pop(k, None)
 
     reload_env()
 
@@ -117,7 +120,7 @@ class Settings:
     @property
     def GEMINI_MODEL(self) -> str:
         """Currently supported GA Gemini model."""
-        return (os.getenv("GEMINI_MODEL") or os.getenv("AI_MODEL") or "gemini-2.0-flash").strip()
+        return (os.getenv("GEMINI_MODEL") or os.getenv("AI_MODEL") or "gemini-3.5-flash").strip()
 
     @property
     def OPENAI_API_KEY(self) -> str:
@@ -130,6 +133,14 @@ class Settings:
     @property
     def EMBEDDING_MODEL(self) -> str:
         return (os.getenv("EMBEDDING_MODEL") or "text-embedding-3-small").strip()
+
+    @property
+    def GEMINI_EMBEDDING_MODEL(self) -> str:
+        return (os.getenv("GEMINI_EMBEDDING_MODEL") or "gemini-embedding-001").strip()
+
+    @property
+    def GEMINI_AUDIO_MODEL(self) -> str:
+        return (os.getenv("GEMINI_AUDIO_MODEL") or self.GEMINI_MODEL or "gemini-3.5-flash").strip()
 
     @property
     def RAG_TOP_K(self) -> int:
@@ -151,7 +162,11 @@ class Settings:
 
     @property
     def JWT_SECRET(self) -> str:
-        return os.getenv("JWT_SECRET", "ai-student-copilot-dev-secret-key-change-in-production-v2").strip()
+        return (
+            os.getenv("JWT_SECRET")
+            or os.getenv("JWT_SECRET_KEY")
+            or "ai-student-copilot-dev-secret-key-change-in-production-v2"
+        ).strip()
 
     @property
     def JWT_ALGORITHM(self) -> str:
@@ -176,9 +191,11 @@ class Settings:
         origins = [
             "http://localhost:3000",
             "http://localhost:5173",
+            "http://localhost:8000",
             "http://localhost:8501",
             "http://127.0.0.1:3000",
             "http://127.0.0.1:5173",
+            "http://127.0.0.1:8000",
             "http://127.0.0.1:8501",
             "https://ai-student-copilot-pi.vercel.app",
             "https://ai-student-copilot-pi.vercel.app/",
@@ -224,7 +241,7 @@ class Settings:
 
     @property
     def GEMINI_FALLBACK_MODELS(self) -> list[str]:
-        raw = os.getenv("GEMINI_FALLBACK_MODELS", "gemini-3.5-flash-lite,gemini-3.8-flash,gemini-2.0-flash-lite")
+        raw = os.getenv("GEMINI_FALLBACK_MODELS", "gemini-3.5-flash-lite,gemini-3.8-flash")
         return [m.strip() for m in raw.split(",") if m.strip()]
 
     def reload(self) -> None:

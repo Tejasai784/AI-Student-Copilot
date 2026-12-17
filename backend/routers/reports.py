@@ -20,7 +20,8 @@ def get_exam_readiness(
     user: Optional[User] = Depends(get_optional_current_user)
 ):
     """Generates an academic readiness evaluation report for a subject or general course."""
-    rep = generate_exam_readiness_report(db, subject_id=subject_id)
+    user_id = user.id if user else 1
+    rep = generate_exam_readiness_report(db, subject_id=subject_id, user_id=user_id)
     if "overall_readiness_score" not in rep and "readiness_score" in rep:
         rep["overall_readiness_score"] = rep["readiness_score"]
     if "subject_name" not in rep and "subject" in rep:
@@ -36,7 +37,8 @@ def download_report(
     user: Optional[User] = Depends(get_optional_current_user)
 ):
     """Exports and downloads the readiness report as Markdown or HTML."""
-    rep = generate_exam_readiness_report(db, subject_id=subject_id)
+    user_id = user.id if user else 1
+    rep = generate_exam_readiness_report(db, subject_id=subject_id, user_id=user_id)
     if format.lower() == "html":
         content = rep.get("html_report", "<h1>Readiness Report</h1>")
         media_type = "text/html"

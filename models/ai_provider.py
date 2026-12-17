@@ -7,6 +7,7 @@ Complies with V2.0 Specification & Amendments 1-3:
 from __future__ import annotations
 
 import abc
+import hashlib
 import os
 import re
 import time
@@ -101,7 +102,7 @@ class GeminiProvider(BaseAIProvider):
             or os.getenv("GEMINI_MODEL")
             or os.getenv("AI_MODEL")
             or settings.GEMINI_MODEL
-            or "gemini-2.0-flash"
+            or "gemini-3.5-flash"
         ).strip()
 
     @property
@@ -366,6 +367,22 @@ class OfflineMockProvider(BaseAIProvider):
     ) -> str:
         p_lower = prompt.lower()
 
+        if any(w in p_lower for w in ["student message:", "hello", "hey"]) or re.search(r"\b(hi|hello|hey|good morning|good evening|thanks|thank you)\b", p_lower):
+            if "student message:" in p_lower or len(p_lower) < 80:
+                return (
+                    "Hello! I'm your **AI Academic Tutor**. Ask me anything about your syllabus, "
+                    "uploaded lecture notes, Python/CS concepts, or ask me to generate practice questions!"
+                )
+
+        # Syllabus / Courses query inside Offline fallback
+        if "student courses & syllabus context:" in prompt.lower() and any(
+            k in p_lower for k in ["syllabus", "subject", "course", "unit", "topic", "study"]
+        ):
+            marker = "STUDENT COURSES & SYLLABUS CONTEXT:"
+            section = prompt.split(marker, 1)[-1].split("STUDENT ", 1)[0].strip()
+            if section:
+                return f"Here is your current syllabus and course overview:\n\n{section}\n\nLet me know which unit or topic you want to study next!"
+
         # Goal Planning
         if any(w in p_lower for w in ["plan", "schedule", "timetable", "prepare"]):
             return (
@@ -465,6 +482,18 @@ class CircuitBreaker:
         self.latencies: List[float] = []
         self._lock = threading.Lock()
 
+    def trip_open(self) -> None:
+        with self._lock:
+            self.consecutive_failures = self.failure_threshold
+            self.last_failure_time = time.time()
+            self.state = "OPEN"
+
+    def reset(self) -> None:
+        with self._lock:
+            self.consecutive_failures = 0
+            self.last_failure_time = None
+            self.state = "CLOSED"
+
     def record_success(self, duration_ms: float) -> None:
         with self._lock:
             self.consecutive_failures = 0
@@ -536,6 +565,12 @@ class AIProviderManager:
     def _init_manager(self):
         self.gemini_circuit = CircuitBreaker(failure_threshold=3, cooldown_seconds=30.0)
         self.openai_circuit = CircuitBreaker(failure_threshold=3, cooldown_seconds=30.0)
+        self._telemetry_cache: Optional[Tuple[Tuple[Any, ...], float, Dict[str, Any]]] = None
+        self._telemetry_ttl_seconds = 20.0
+
+    def invalidate_telemetry_cache(self) -> None:
+        with self._lock:
+            self._telemetry_cache = None
 
     def get_active_provider(self, preferred: Optional[str] = None) -> BaseAIProvider:
         """Resolves the active provider respecting configuration and circuit breakers."""
@@ -603,7 +638,11 @@ class AIProviderManager:
                 self.openai_circuit.record_success(duration)
                 return text, "OpenAI", openai_p.model, True
             except Exception as exc:
-                self.openai_circuit.record_failure()
+                err_str = str(exc).lower()
+                if any(tok in err_str for tok in ("401", "expired", "invalid_api_key", "authentication")):
+                    self.openai_circuit.trip_open()
+                else:
+                    self.openai_circuit.record_failure()
                 logger.warning(f"OpenAI provider failed in manager: {exc}. Falling back to Offline...")
 
         # 3. Fallback to Offline Mock
@@ -685,7 +724,11 @@ class AIProviderManager:
                 yield {"type": "done", "provider": "OpenAI", "model": openai_model}
                 return
             except Exception as exc:
-                self.openai_circuit.record_failure()
+                err_str = str(exc).lower()
+                if any(tok in err_str for tok in ("401", "expired", "invalid_api_key", "authentication")):
+                    self.openai_circuit.trip_open()
+                else:
+                    self.openai_circuit.record_failure()
                 logger.warning(f"OpenAI streaming failed: {exc}. Triggering Offline fallback...")
                 sanitized_err = re.sub(r'sk-[0-9A-Za-z-_]{20,}', '[REDACTED]', str(exc))
                 yield {
@@ -704,18 +747,40 @@ class AIProviderManager:
         yield {"type": "done", "provider": "Offline", "model": offline.get_model_name()}
 
 
-    def get_telemetry(self) -> Dict[str, Any]:
-        """Returns health, circuit states, and diagnostics."""
+    def get_telemetry(self, force_refresh: bool = False) -> Dict[str, Any]:
+        """Returns health, circuit states, and diagnostics (short TTL-cached per key/model signature)."""
         settings.reload()
         gemini = GeminiProvider()
-        gemini_ok, gemini_msg = gemini.test_connection() if gemini.is_available() else (False, "Not configured")
-
         openai_p = OpenAIProvider()
+
+        sig = (
+            hashlib.sha256(gemini.api_key.encode("utf-8")).hexdigest()[:12] if gemini.api_key else "",
+            gemini.model,
+            hashlib.sha256(openai_p.api_key.encode("utf-8")).hexdigest()[:12] if openai_p.api_key else "",
+            openai_p.model,
+            self.gemini_circuit.state,
+            self.openai_circuit.state,
+            (os.getenv("AI_PROVIDER") or settings.PREFERRED_PROVIDER or "auto").strip().lower(),
+        )
+
+        now = time.time()
+        if not force_refresh:
+            with self._lock:
+                if (
+                    self._telemetry_cache is not None
+                    and self._telemetry_cache[0] == sig
+                    and (now - self._telemetry_cache[1]) < self._telemetry_ttl_seconds
+                ):
+                    cached = dict(self._telemetry_cache[2])
+                    cached["timestamp"] = datetime.now(timezone.utc).isoformat()
+                    return cached
+
+        gemini_ok, gemini_msg = gemini.test_connection() if gemini.is_available() else (False, "Not configured")
         openai_ok, openai_msg = openai_p.test_connection() if openai_p.is_available() else (False, "Not configured")
 
         active = self.get_active_provider()
 
-        return {
+        payload = {
             "gemini": {
                 "configured": gemini.is_available(),
                 "model": gemini.model,
@@ -734,6 +799,9 @@ class AIProviderManager:
             "active_provider": active.get_model_name(),
             "timestamp": datetime.now(timezone.utc).isoformat()
         }
+        with self._lock:
+            self._telemetry_cache = (sig, time.time(), dict(payload))
+        return payload
 
 
 # Global Provider Factory (Preserves existing interface across entire codebase)

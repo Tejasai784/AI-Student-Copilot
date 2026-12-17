@@ -1,7 +1,7 @@
 import math
 import re
 import numpy as np
-from typing import List
+from typing import List, Optional
 from backend.config import settings
 from backend.logging_config import logger
 
@@ -78,7 +78,93 @@ class LocalSemanticEmbeddingGenerator(EmbeddingGenerator):
         return vec.tolist()
 
     def embed_batch(self, texts: List[str]) -> List[List[float]]:
+        if not texts:
+            return []
         return [self.embed_text(t) for t in texts]
+
+
+class GeminiEmbeddingGenerator(EmbeddingGenerator):
+    """Gemini Embedding Generator using google-genai with deterministic local fallback."""
+
+    def __init__(
+        self,
+        api_key: str,
+        model: Optional[str] = None,
+        fallback: Optional[EmbeddingGenerator] = None,
+    ):
+        self.api_key = api_key
+        self.model = (
+            model
+            or getattr(settings, "GEMINI_EMBEDDING_MODEL", "gemini-embedding-001")
+            or "gemini-embedding-001"
+        )
+        self._fallback = fallback or LocalSemanticEmbeddingGenerator()
+        self._client = None
+
+    def _get_client(self):
+        if self._client is None:
+            from google import genai
+            self._client = genai.Client(api_key=self.api_key)
+        return self._client
+
+    @staticmethod
+    def _extract_values(item) -> Optional[List[float]]:
+        vals = getattr(item, "values", None)
+        if vals is None and isinstance(item, dict):
+            vals = item.get("values")
+        if not vals:
+            return None
+        return [float(x) for x in vals]
+
+    def embed_text(self, text: str) -> List[float]:
+        clean = (text or "").strip()
+        if not clean:
+            return self._fallback.embed_text(text)
+        try:
+            client = self._get_client()
+            response = client.models.embed_content(
+                model=self.model,
+                contents=clean,
+            )
+            embeddings = getattr(response, "embeddings", None)
+            if embeddings and len(embeddings) > 0:
+                vec = self._extract_values(embeddings[0])
+                if vec:
+                    return vec
+            single = getattr(response, "embedding", None)
+            if single is not None:
+                vec = self._extract_values(single)
+                if vec:
+                    return vec
+        except Exception as e:
+            logger.warning(f"Gemini embed_text failed ({e}); falling back to local embeddings.")
+        return self._fallback.embed_text(text)
+
+    def embed_batch(self, texts: List[str]) -> List[List[float]]:
+        if not texts:
+            return []
+        try:
+            client = self._get_client()
+            all_vecs: List[List[float]] = []
+            batch_size = 50
+            for i in range(0, len(texts), batch_size):
+                batch = [((t or "").strip() or " ") for t in texts[i:i + batch_size]]
+                response = client.models.embed_content(
+                    model=self.model,
+                    contents=batch,
+                )
+                embeddings = getattr(response, "embeddings", None) or []
+                if len(embeddings) != len(batch):
+                    raise ValueError(
+                        f"Unexpected embedding count {len(embeddings)} for batch size {len(batch)}"
+                    )
+                for raw_text, emb_obj in zip(batch, embeddings):
+                    vec = self._extract_values(emb_obj)
+                    all_vecs.append(vec if vec else self._fallback.embed_text(raw_text))
+            return all_vecs
+        except Exception as e:
+            logger.warning(f"Gemini embed_batch failed ({e}); falling back to local embeddings.")
+            return self._fallback.embed_batch(texts)
 
 
 class OpenAIEmbeddingGenerator(EmbeddingGenerator):
@@ -121,10 +207,17 @@ class OpenAIEmbeddingGenerator(EmbeddingGenerator):
 
 
 def get_embedding_generator() -> EmbeddingGenerator:
-    """Factory returning configured embedding generator (OpenAI or local offline)."""
+    """Factory returning configured embedding generator (Gemini -> OpenAI -> local offline)."""
+    if settings.GEMINI_API_KEY and settings.GEMINI_API_KEY.strip():
+        logger.info(
+            f"Using Gemini Embedding Generator (Model: {settings.GEMINI_EMBEDDING_MODEL})"
+        )
+        return GeminiEmbeddingGenerator(
+            api_key=settings.GEMINI_API_KEY,
+            model=settings.GEMINI_EMBEDDING_MODEL,
+        )
     if settings.OPENAI_API_KEY and settings.OPENAI_API_KEY.strip():
         logger.info(f"Using OpenAI Embedding Generator (Model: {settings.EMBEDDING_MODEL})")
         return OpenAIEmbeddingGenerator(api_key=settings.OPENAI_API_KEY, model=settings.EMBEDDING_MODEL)
-    else:
-        logger.info("Using Local Semantic Embedding Generator (Offline mode)")
-        return LocalSemanticEmbeddingGenerator()
+    logger.info("Using Local Semantic Embedding Generator (Offline mode)")
+    return LocalSemanticEmbeddingGenerator()

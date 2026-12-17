@@ -12,8 +12,14 @@ import {
   Award,
   History,
   AlertCircle,
+  Mic,
+  MicOff,
+  Volume2,
+  Square,
+  Loader2,
 } from 'lucide-react';
 import { api } from '../../lib/api';
+import { useVoiceAssistant } from '../../hooks/useVoiceAssistant';
 import { QuizAttempt, QuizQuestion, Subject } from '../../types';
 
 export const QuizzesView: React.FC = () => {
@@ -33,6 +39,23 @@ export const QuizzesView: React.FC = () => {
   const [userAnswers, setUserAnswers] = useState<Record<number, string>>({});
   const [submitting, setSubmitting] = useState(false);
   const [submittedResult, setSubmittedResult] = useState<QuizAttempt | null>(null);
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
+
+  const voice = useVoiceAssistant({
+    contextHint:
+      subjects.find((s) => s.id === selectedSubjectId)?.name || topicName || 'Academic Quiz',
+    onTranscriptUpdate: (text, isFinal) => {
+      if (!isFinal || !activeAttempt) return;
+      const q = activeAttempt.questions?.[currentQIndex];
+      if (!q) return;
+      setUserAnswers((prev) => {
+        const existing = (prev[q.id] || '').trim();
+        const merged = existing ? `${existing} ${text}` : text;
+        api.recordQuizAnswer(activeAttempt.id, q.id, merged).catch(console.error);
+        return { ...prev, [q.id]: merged };
+      });
+    },
+  });
 
   useEffect(() => {
     api.getSubjects().then((subs) => {
@@ -55,6 +78,7 @@ export const QuizzesView: React.FC = () => {
   const handleStartQuiz = async (e: React.FormEvent) => {
     e.preventDefault();
     try {
+      setErrorMsg(null);
       setLoading(true);
       const attempt = await api.generateQuiz({
         subject_id: selectedSubjectId,
@@ -70,7 +94,7 @@ export const QuizzesView: React.FC = () => {
       setUserAnswers({});
       setSubmittedResult(null);
     } catch (err: any) {
-      alert(`Quiz generation failed: ${err.message}`);
+      setErrorMsg(`Quiz generation failed: ${err.message}`);
     } finally {
       setLoading(false);
     }
@@ -85,9 +109,11 @@ export const QuizzesView: React.FC = () => {
 
   const handleSubmitQuiz = async () => {
     if (!activeAttempt) return;
-    if (!window.confirm('Are you ready to submit your quiz for evaluation?')) return;
 
     try {
+      voice.stopListening();
+      voice.stopSpeaking();
+      setErrorMsg(null);
       setSubmitting(true);
       const res = await api.submitQuiz(activeAttempt.id, userAnswers);
       const full = await api.getQuizAttempt(res.id);
@@ -95,7 +121,7 @@ export const QuizzesView: React.FC = () => {
       setActiveAttempt(null);
       await loadHistory();
     } catch (err: any) {
-      alert(`Submission failed: ${err.message}`);
+      setErrorMsg(`Submission failed: ${err.message}`);
     } finally {
       setSubmitting(false);
     }
@@ -103,12 +129,13 @@ export const QuizzesView: React.FC = () => {
 
   const handleReviewAttempt = async (attemptId: number) => {
     try {
+      setErrorMsg(null);
       setLoading(true);
       const full = await api.getQuizAttempt(attemptId);
       setSubmittedResult(full);
       setActiveAttempt(null);
     } catch (err: any) {
-      alert(`Could not load attempt: ${err.message}`);
+      setErrorMsg(`Could not load attempt: ${err.message}`);
     } finally {
       setLoading(false);
     }
@@ -123,10 +150,26 @@ export const QuizzesView: React.FC = () => {
             Practice Quizzes & Evaluation
           </h1>
           <p className="text-sm text-ink-muted mt-1">
-            Test your conceptual grasp with automated AI questions and detailed rationale explanations.
+            Test your conceptual grasp with automated AI questions, voice dictation, and detailed explanations.
           </p>
         </div>
       </div>
+
+      {errorMsg && (
+        <div className="p-4 rounded-xl bg-weak-rose/10 border border-weak-rose/30 text-weak-rose text-xs flex items-center justify-between gap-3">
+          <div className="flex items-center gap-2">
+            <AlertCircle size={16} className="flex-shrink-0" />
+            <span>{errorMsg}</span>
+          </div>
+          <button
+            type="button"
+            onClick={() => setErrorMsg(null)}
+            className="font-semibold underline flex-shrink-0"
+          >
+            Dismiss
+          </button>
+        </div>
+      )}
 
       {/* When NO active quiz & NO submitted result -> Show Generator + Past History */}
       {!activeAttempt && !submittedResult && (
@@ -145,12 +188,13 @@ export const QuizzesView: React.FC = () => {
 
             <form onSubmit={handleStartQuiz} className="space-y-4 text-xs">
               <div>
-                <label className="block font-medium text-ink mb-1.5">Subject *</label>
+                <label className="block font-medium text-ink mb-1.5">Subject</label>
                 <select
                   value={selectedSubjectId ?? ''}
                   onChange={(e) => setSelectedSubjectId(e.target.value ? Number(e.target.value) : undefined)}
                   className="w-full rounded-lg border border-border bg-canvas px-3 py-2 text-ink text-xs focus:outline-none focus:border-focus"
                 >
+                  <option value="">General / All Topics</option>
                   {subjects.map((s) => (
                     <option key={s.id} value={s.id}>
                       {s.name} ({s.code})
@@ -310,13 +354,45 @@ export const QuizzesView: React.FC = () => {
           {(() => {
             const currentQ = activeAttempt.questions[currentQIndex];
             const currentAns = userAnswers[currentQ.id] || '';
-            const opts = currentQ.options || [];
+            const qTypeUpper = (currentQ.question_type || '').toUpperCase();
+            const opts =
+              currentQ.options && currentQ.options.length > 0
+                ? currentQ.options
+                : qTypeUpper === 'TRUE_FALSE'
+                ? ['True', 'False']
+                : [];
 
             return (
               <div className="bg-surface border border-border rounded-2xl p-6 md:p-8 shadow-sm space-y-6">
-                <h3 className="font-heading font-semibold text-base md:text-lg text-ink leading-relaxed">
-                  {currentQ.question_text}
-                </h3>
+                <div className="flex items-start justify-between gap-4">
+                  <h3 className="font-heading font-semibold text-base md:text-lg text-ink leading-relaxed flex-1">
+                    {currentQ.question_text}
+                  </h3>
+                  {voice.ttsSupported && (
+                    <button
+                      type="button"
+                      onClick={() => voice.speakMessage(`quiz-q-${currentQ.id}`, currentQ.question_text)}
+                      className={`px-2.5 py-1.5 rounded-lg border text-xs font-semibold flex items-center gap-1.5 flex-shrink-0 transition-colors ${
+                        voice.speakingMessageId === `quiz-q-${currentQ.id}` && voice.isSpeaking
+                          ? 'border-weak-rose/40 bg-weak-rose/10 text-weak-rose'
+                          : 'border-border bg-canvas text-ink-muted hover:text-focus'
+                      }`}
+                      title="Read question aloud"
+                    >
+                      {voice.speakingMessageId === `quiz-q-${currentQ.id}` && voice.isSpeaking ? (
+                        <>
+                          <Square size={13} />
+                          <span>Stop</span>
+                        </>
+                      ) : (
+                        <>
+                          <Volume2 size={14} />
+                          <span>Read Aloud</span>
+                        </>
+                      )}
+                    </button>
+                  )}
+                </div>
 
                 {/* Options List */}
                 {opts.length > 0 ? (
@@ -347,15 +423,50 @@ export const QuizzesView: React.FC = () => {
                     })}
                   </div>
                 ) : (
-                  <div>
-                    <label className="block text-xs font-medium text-ink-muted mb-2">
-                      Enter your written answer / code:
-                    </label>
+                  <div className="space-y-2">
+                    <div className="flex items-center justify-between gap-2">
+                      <label className="block text-xs font-medium text-ink-muted">
+                        Enter your written answer or dictate orally (Viva mode):
+                      </label>
+                      <button
+                        type="button"
+                        onClick={voice.toggleListening}
+                        disabled={voice.isTranscribing}
+                        className={`px-2.5 py-1 rounded-lg border text-[11px] font-semibold flex items-center gap-1.5 transition-colors ${
+                          voice.isListening
+                            ? 'border-weak-rose bg-weak-rose text-white animate-pulse'
+                            : 'border-border bg-canvas hover:bg-surface-muted text-ink'
+                        }`}
+                      >
+                        {voice.isTranscribing ? (
+                          <>
+                            <Loader2 size={12} className="animate-spin" />
+                            <span>Transcribing...</span>
+                          </>
+                        ) : voice.isListening ? (
+                          <>
+                            <MicOff size={12} />
+                            <span>Stop Dictation</span>
+                          </>
+                        ) : (
+                          <>
+                            <Mic size={12} />
+                            <span>Dictate Answer</span>
+                          </>
+                        )}
+                      </button>
+                    </div>
+                    {voice.voiceNotice && !voice.voiceError && (
+                      <p className="text-[11px] text-focus">{voice.voiceNotice}</p>
+                    )}
+                    {voice.voiceError && (
+                      <p className="text-[11px] text-weak-rose">{voice.voiceError}</p>
+                    )}
                     <textarea
                       rows={4}
                       value={currentAns}
                       onChange={(e) => handleSelectAnswer(currentQ.id, e.target.value)}
-                      placeholder="Type your explanation or solution here..."
+                      placeholder="Type your explanation or click Dictate Answer to speak your response..."
                       className="w-full p-3 rounded-xl border border-border bg-canvas text-xs text-ink font-mono focus:outline-none focus:border-focus"
                     />
                   </div>
@@ -476,10 +587,10 @@ export const QuizzesView: React.FC = () => {
                       </span>
                     </div>
 
-                    {q.correct_answer && (
-                      <div className="flex items-center gap-2">
-                        <span className="text-ink-muted font-medium">Correct Answer:</span>
-                        <span className="font-semibold text-ink">{q.correct_answer}</span>
+                    {(q.correct_answer || ans?.model_answer) && (
+                      <div className="flex items-start gap-2">
+                        <span className="text-ink-muted font-medium flex-shrink-0">Correct / Model Answer:</span>
+                        <span className="font-semibold text-ink">{q.correct_answer || ans?.model_answer}</span>
                       </div>
                     )}
 
@@ -487,6 +598,13 @@ export const QuizzesView: React.FC = () => {
                       <div className="pt-2 border-t border-border/40 text-ink/90 leading-relaxed">
                         <strong className="text-ink font-medium">Explanation: </strong>
                         {q.explanation || ans?.explanation}
+                      </div>
+                    )}
+
+                    {ans?.improvement_suggestions && (
+                      <div className="pt-2 border-t border-border/40 text-ink/90 leading-relaxed">
+                        <strong className="text-focus font-medium">Improvement Suggestion: </strong>
+                        {ans.improvement_suggestions}
                       </div>
                     )}
                   </div>

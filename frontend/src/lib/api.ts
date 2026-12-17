@@ -23,9 +23,63 @@ import {
   MemoryItem,
   AgentRunItem,
   SystemDiagnosticsData,
+  VoiceCapabilities,
+  VoiceTranscribeResponse,
+  AuthUser,
+  AuthTokenResponse,
 } from '../types';
 
-const API_BASE = ((import.meta as any).env?.VITE_API_URL || '').replace(/\/$/, '') + '/api/v1';
+export function getApiBase(): string {
+  if (typeof window !== 'undefined') {
+    const host = window.location.hostname;
+    if (host === 'localhost' || host === '127.0.0.1' || host === '::1') {
+      return '/api/v1';
+    }
+  }
+  return ((import.meta as any).env?.VITE_API_URL || '').replace(/\/$/, '') + '/api/v1';
+}
+
+const API_BASE = getApiBase();
+const TOKEN_STORAGE_KEY = 'asip_access_token';
+
+export function getAccessToken(): string | null {
+  try {
+    return window.localStorage.getItem(TOKEN_STORAGE_KEY);
+  } catch {
+    return null;
+  }
+}
+
+export function setAccessToken(token: string | null): void {
+  try {
+    if (token) {
+      window.localStorage.setItem(TOKEN_STORAGE_KEY, token);
+    } else {
+      window.localStorage.removeItem(TOKEN_STORAGE_KEY);
+    }
+    window.dispatchEvent(new Event('asip-auth-changed'));
+  } catch {
+    // ignore storage limits
+  }
+}
+
+export function getAuthHeaders(): Record<string, string> {
+  const token = getAccessToken();
+  return token ? { Authorization: `Bearer ${token}` } : {};
+}
+
+export async function apiFetch(url: string, init: RequestInit = {}): Promise<Response> {
+  const headers = new Headers(init.headers || {});
+  const authHeaders = getAuthHeaders();
+  Object.entries(authHeaders).forEach(([k, v]) => {
+    if (!headers.has(k)) headers.set(k, v);
+  });
+  return fetch(url, {
+    ...init,
+    credentials: init.credentials || 'include',
+    headers,
+  });
+}
 
 async function handleResponse<T>(res: Response): Promise<T> {
   if (!res.ok) {
@@ -45,17 +99,17 @@ async function handleResponse<T>(res: Response): Promise<T> {
 export const api = {
   // 1. Dashboard & Profile
   async getDashboard(): Promise<DashboardSummary> {
-    const res = await fetch(`${API_BASE}/students/dashboard`);
+    const res = await apiFetch(`${API_BASE}/students/dashboard`);
     return handleResponse<DashboardSummary>(res);
   },
 
   async getProfile(): Promise<StudentProfile> {
-    const res = await fetch(`${API_BASE}/students/profile`);
+    const res = await apiFetch(`${API_BASE}/students/profile`);
     return handleResponse<StudentProfile>(res);
   },
 
   async updateProfile(profile: Partial<StudentProfile>): Promise<StudentProfile> {
-    const res = await fetch(`${API_BASE}/students/profile`, {
+    const res = await apiFetch(`${API_BASE}/students/profile`, {
       method: 'PUT',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(profile),
@@ -64,12 +118,12 @@ export const api = {
   },
 
   async getSettings(): Promise<StudentSettingsData> {
-    const res = await fetch(`${API_BASE}/students/settings`);
+    const res = await apiFetch(`${API_BASE}/students/settings`);
     return handleResponse<StudentSettingsData>(res);
   },
 
   async updateSettings(settings: Partial<StudentSettingsData>): Promise<StudentSettingsData> {
-    const res = await fetch(`${API_BASE}/students/settings`, {
+    const res = await apiFetch(`${API_BASE}/students/settings`, {
       method: 'PUT',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(settings),
@@ -79,17 +133,17 @@ export const api = {
 
   // 2. Subjects & Topics
   async getSubjects(): Promise<Subject[]> {
-    const res = await fetch(`${API_BASE}/subjects`);
+    const res = await apiFetch(`${API_BASE}/subjects`);
     return handleResponse<Subject[]>(res);
   },
 
   async getSubject(id: number): Promise<Subject> {
-    const res = await fetch(`${API_BASE}/subjects/${id}`);
+    const res = await apiFetch(`${API_BASE}/subjects/${id}`);
     return handleResponse<Subject>(res);
   },
 
   async createSubject(data: { name: string; code: string; semester: string; description?: string }): Promise<Subject> {
-    const res = await fetch(`${API_BASE}/subjects`, {
+    const res = await apiFetch(`${API_BASE}/subjects`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(data),
@@ -97,8 +151,15 @@ export const api = {
     return handleResponse<Subject>(res);
   },
 
+  async seedDefaultSubjects(): Promise<Subject[]> {
+    const res = await apiFetch(`${API_BASE}/subjects/seed-defaults`, {
+      method: 'POST',
+    });
+    return handleResponse<Subject[]>(res);
+  },
+
   async addTopic(subjectId: number, data: { unit_number: number; topic_name: string }): Promise<SyllabusTopic> {
-    const res = await fetch(`${API_BASE}/subjects/${subjectId}/topics`, {
+    const res = await apiFetch(`${API_BASE}/subjects/${subjectId}/topics`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(data),
@@ -107,7 +168,7 @@ export const api = {
   },
 
   async toggleTopic(subjectId: number, topicId: number): Promise<SyllabusTopic> {
-    const res = await fetch(`${API_BASE}/subjects/${subjectId}/topics/${topicId}/toggle`, {
+    const res = await apiFetch(`${API_BASE}/subjects/${subjectId}/topics/${topicId}/toggle`, {
       method: 'PATCH',
     });
     return handleResponse<SyllabusTopic>(res);
@@ -116,30 +177,46 @@ export const api = {
   // 3. Documents & Knowledge Retrieval
   async getDocuments(subjectId?: number): Promise<DocumentItem[]> {
     const url = subjectId ? `${API_BASE}/documents?subject_id=${subjectId}` : `${API_BASE}/documents`;
-    const res = await fetch(url);
+    const res = await apiFetch(url);
     return handleResponse<DocumentItem[]>(res);
   },
 
   async getDocument(id: number): Promise<DocumentItem> {
-    const res = await fetch(`${API_BASE}/documents/${id}`);
+    const res = await apiFetch(`${API_BASE}/documents/${id}`);
     return handleResponse<DocumentItem>(res);
   },
 
   async getDocumentChunks(id: number): Promise<DocumentChunkItem[]> {
-    const res = await fetch(`${API_BASE}/documents/${id}/chunks`);
+    const res = await apiFetch(`${API_BASE}/documents/${id}/chunks`);
     return handleResponse<DocumentChunkItem[]>(res);
   },
 
   async uploadDocument(formData: FormData): Promise<DocumentItem> {
-    const res = await fetch(`${API_BASE}/documents/upload`, {
+    const res = await apiFetch(`${API_BASE}/documents/upload`, {
       method: 'POST',
       body: formData,
     });
     return handleResponse<DocumentItem>(res);
   },
 
+  async uploadTextNote(data: {
+    title: string;
+    content: string;
+    subject_id?: number;
+    unit_number?: number;
+    topic_name?: string;
+    document_type?: string;
+  }): Promise<DocumentItem> {
+    const res = await apiFetch(`${API_BASE}/documents/upload-text`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(data),
+    });
+    return handleResponse<DocumentItem>(res);
+  },
+
   async deleteDocument(id: number): Promise<void> {
-    const res = await fetch(`${API_BASE}/documents/${id}`, {
+    const res = await apiFetch(`${API_BASE}/documents/${id}`, {
       method: 'DELETE',
     });
     await handleResponse<null>(res);
@@ -148,23 +225,23 @@ export const api = {
   async searchDocuments(query: string, subjectId?: number): Promise<DocumentSearchResult> {
     let url = `${API_BASE}/documents/search?query=${encodeURIComponent(query)}&top_k=6`;
     if (subjectId) url += `&subject_id=${subjectId}`;
-    const res = await fetch(url);
+    const res = await apiFetch(url);
     return handleResponse<DocumentSearchResult>(res);
   },
 
   // 4. Goals & Tasks
   async getGoals(): Promise<Goal[]> {
-    const res = await fetch(`${API_BASE}/goals`);
+    const res = await apiFetch(`${API_BASE}/goals`);
     return handleResponse<Goal[]>(res);
   },
 
   async getGoal(id: number): Promise<Goal> {
-    const res = await fetch(`${API_BASE}/goals/${id}`);
+    const res = await apiFetch(`${API_BASE}/goals/${id}`);
     return handleResponse<Goal>(res);
   },
 
   async createGoalFromPrompt(prompt: string, subjectId?: number): Promise<Goal> {
-    const res = await fetch(`${API_BASE}/goals`, {
+    const res = await apiFetch(`${API_BASE}/goals`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ prompt, subject_id: subjectId }),
@@ -173,7 +250,7 @@ export const api = {
   },
 
   async toggleGoalTask(taskId: number): Promise<Task> {
-    const res = await fetch(`${API_BASE}/goals/tasks/${taskId}/toggle`, {
+    const res = await apiFetch(`${API_BASE}/goals/tasks/${taskId}/toggle`, {
       method: 'PATCH',
     });
     return handleResponse<Task>(res);
@@ -181,12 +258,12 @@ export const api = {
 
   // 5. Adaptive Study Planner
   async getCurrentStudyPlan(): Promise<StudyPlanItem | null> {
-    const res = await fetch(`${API_BASE}/study-plan`);
+    const res = await apiFetch(`${API_BASE}/study-plan`);
     return handleResponse<StudyPlanItem | null>(res);
   },
 
   async generateStudyPlan(data: { horizon?: string; exam_focus?: string; daily_minutes?: number }): Promise<StudyPlanItem> {
-    const res = await fetch(`${API_BASE}/study-plan/generate`, {
+    const res = await apiFetch(`${API_BASE}/study-plan/generate`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(data),
@@ -195,7 +272,7 @@ export const api = {
   },
 
   async toggleStudyTask(taskId: number): Promise<StudyTaskItem> {
-    const res = await fetch(`${API_BASE}/study-plan/tasks/${taskId}/toggle`, {
+    const res = await apiFetch(`${API_BASE}/study-plan/tasks/${taskId}/toggle`, {
       method: 'PATCH',
     });
     return handleResponse<StudyTaskItem>(res);
@@ -211,7 +288,7 @@ export const api = {
     time_limit_seconds?: number;
     exam_kind: string;
   }): Promise<QuizAttempt> {
-    const res = await fetch(`${API_BASE}/quizzes/generate`, {
+    const res = await apiFetch(`${API_BASE}/quizzes/generate`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(data),
@@ -220,12 +297,12 @@ export const api = {
   },
 
   async getQuizAttempt(attemptId: number): Promise<QuizAttempt> {
-    const res = await fetch(`${API_BASE}/quizzes/${attemptId}`);
+    const res = await apiFetch(`${API_BASE}/quizzes/${attemptId}`);
     return handleResponse<QuizAttempt>(res);
   },
 
   async recordQuizAnswer(attemptId: number, questionId: number, userAnswer: string): Promise<void> {
-    const res = await fetch(`${API_BASE}/quizzes/${attemptId}/answer`, {
+    const res = await apiFetch(`${API_BASE}/quizzes/${attemptId}/answer`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ question_id: questionId, user_answer: userAnswer }),
@@ -234,7 +311,7 @@ export const api = {
   },
 
   async submitQuiz(attemptId: number, answers?: Record<string, string>): Promise<QuizAttempt> {
-    const res = await fetch(`${API_BASE}/quizzes/${attemptId}/submit`, {
+    const res = await apiFetch(`${API_BASE}/quizzes/${attemptId}/submit`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ answers: answers || {} }),
@@ -244,30 +321,30 @@ export const api = {
 
   async getQuizHistory(subjectId?: number): Promise<QuizAttempt[]> {
     const url = subjectId ? `${API_BASE}/quizzes/history/list?subject_id=${subjectId}` : `${API_BASE}/quizzes/history/list`;
-    const res = await fetch(url);
+    const res = await apiFetch(url);
     return handleResponse<QuizAttempt[]>(res);
   },
 
   // 7. Analytics & Weak Topics
   async getPerformance(): Promise<PerformanceData> {
-    const res = await fetch(`${API_BASE}/analytics/performance`);
+    const res = await apiFetch(`${API_BASE}/analytics/performance`);
     return handleResponse<PerformanceData>(res);
   },
 
   async getWeakTopics(): Promise<WeakTopic[]> {
-    const res = await fetch(`${API_BASE}/analytics/weak-topics`);
+    const res = await apiFetch(`${API_BASE}/analytics/weak-topics`);
     return handleResponse<WeakTopic[]>(res);
   },
 
   async getKnowledgeMap(): Promise<KnowledgeMapData> {
-    const res = await fetch(`${API_BASE}/analytics/knowledge-map`);
+    const res = await apiFetch(`${API_BASE}/analytics/knowledge-map`);
     return handleResponse<KnowledgeMapData>(res);
   },
 
   // 8. Readiness Reports
   async getExamReadiness(subjectId?: number): Promise<ReadinessReport> {
     const url = subjectId ? `${API_BASE}/reports/exam-readiness?subject_id=${subjectId}` : `${API_BASE}/reports/exam-readiness`;
-    const res = await fetch(url);
+    const res = await apiFetch(url);
     return handleResponse<ReadinessReport>(res);
   },
 
@@ -279,12 +356,12 @@ export const api = {
   // 9. Long-term Personalization & Memory
   async getMemories(type?: string): Promise<MemoryItem[]> {
     const url = type ? `${API_BASE}/memory?memory_type=${encodeURIComponent(type)}` : `${API_BASE}/memory`;
-    const res = await fetch(url);
+    const res = await apiFetch(url);
     return handleResponse<MemoryItem[]>(res);
   },
 
   async addMemory(data: { key: string; value: string; memory_type: string; confidence?: number; importance?: number }): Promise<MemoryItem> {
-    const res = await fetch(`${API_BASE}/memory`, {
+    const res = await apiFetch(`${API_BASE}/memory`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(data),
@@ -293,7 +370,7 @@ export const api = {
   },
 
   async deleteMemory(id: number): Promise<void> {
-    const res = await fetch(`${API_BASE}/memory/${id}`, {
+    const res = await apiFetch(`${API_BASE}/memory/${id}`, {
       method: 'DELETE',
     });
     await handleResponse<null>(res);
@@ -301,17 +378,17 @@ export const api = {
 
   // 10. Multi-Agent Orchestration & Traces
   async getAgentRuns(limit: number = 20): Promise<AgentRunItem[]> {
-    const res = await fetch(`${API_BASE}/agents/runs?limit=${limit}`);
+    const res = await apiFetch(`${API_BASE}/agents/runs?limit=${limit}`);
     return handleResponse<AgentRunItem[]>(res);
   },
 
   async getAgentRun(id: number): Promise<AgentRunItem> {
-    const res = await fetch(`${API_BASE}/agents/runs/${id}`);
+    const res = await apiFetch(`${API_BASE}/agents/runs/${id}`);
     return handleResponse<AgentRunItem>(res);
   },
 
   async orchestrateQuery(query: string, subjectId?: number): Promise<any> {
-    const res = await fetch(`${API_BASE}/agents/orchestrate`, {
+    const res = await apiFetch(`${API_BASE}/agents/orchestrate`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ query, subject_id: subjectId }),
@@ -320,7 +397,7 @@ export const api = {
   },
 
   async runAutonomousPrep(goalPrompt: string, subjectId?: number): Promise<any> {
-    const res = await fetch(`${API_BASE}/agents/autonomous/prepare`, {
+    const res = await apiFetch(`${API_BASE}/agents/autonomous/prepare`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ goal_prompt: goalPrompt, subject_id: subjectId }),
@@ -330,28 +407,53 @@ export const api = {
 
   // 11. Diagnostics & Health
   async getSystemDiagnostics(): Promise<SystemDiagnosticsData> {
-    const res = await fetch(`${API_BASE}/diagnostics/system`);
+    const res = await apiFetch(`${API_BASE}/diagnostics/system`);
     return handleResponse<SystemDiagnosticsData>(res);
   },
 
   async getHealthDiagnostics(): Promise<{ status: string; app_name: string; version: string; database_connected: boolean; vector_store_indexed_chunks: number }> {
-    const res = await fetch(`${API_BASE}/diagnostics/health`);
+    const res = await apiFetch(`${API_BASE}/diagnostics/health`);
     return handleResponse<any>(res);
   },
 
-  async getProvidersTelemetry(): Promise<ProviderTelemetry> {
-    const res = await fetch(`${API_BASE}/providers/telemetry`);
+  async getProvidersTelemetry(refresh = false): Promise<ProviderTelemetry> {
+    const url = refresh ? `${API_BASE}/providers/telemetry?refresh=true` : `${API_BASE}/providers/telemetry`;
+    const res = await apiFetch(url);
     return handleResponse<ProviderTelemetry>(res);
+  },
+
+  async testProviderConnection(): Promise<{ provider_name: string; connected: boolean; detail: string; telemetry?: ProviderTelemetry }> {
+    const res = await apiFetch(`${API_BASE}/providers/test`, { method: 'POST' });
+    const json = await res.json();
+    return json.data || json;
+  },
+
+  async configureProviders(data: {
+    gemini_api_key?: string;
+    gemini_model?: string;
+    openai_api_key?: string;
+    preferred_provider?: string;
+  }): Promise<ProviderTelemetry> {
+    const res = await apiFetch(`${API_BASE}/providers/configure`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(data),
+    });
+    const json = await res.json();
+    if (!res.ok) {
+      throw new Error(json.detail || json.message || 'Configuration failed.');
+    }
+    return json.data;
   },
 
   // 12. Conversations & Messages
   async getConversations(): Promise<Conversation[]> {
-    const res = await fetch(`${API_BASE}/chat/conversations`);
+    const res = await apiFetch(`${API_BASE}/chat/conversations`);
     return handleResponse<Conversation[]>(res);
   },
 
   async createConversation(title?: string, subjectId?: number): Promise<Conversation> {
-    const res = await fetch(`${API_BASE}/chat/conversations`, {
+    const res = await apiFetch(`${API_BASE}/chat/conversations`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ title: title || 'New Conversation', subject_id: subjectId }),
@@ -360,7 +462,7 @@ export const api = {
   },
 
   async updateConversationTitle(convId: number, title: string): Promise<Conversation> {
-    const res = await fetch(`${API_BASE}/chat/conversations/${convId}`, {
+    const res = await apiFetch(`${API_BASE}/chat/conversations/${convId}`, {
       method: 'PATCH',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ title }),
@@ -369,14 +471,14 @@ export const api = {
   },
 
   async deleteConversation(convId: number): Promise<{ deleted: boolean }> {
-    const res = await fetch(`${API_BASE}/chat/conversations/${convId}`, {
+    const res = await apiFetch(`${API_BASE}/chat/conversations/${convId}`, {
       method: 'DELETE',
     });
     return handleResponse<{ deleted: boolean }>(res);
   },
 
   async getMessages(convId: number): Promise<Message[]> {
-    const res = await fetch(`${API_BASE}/chat/conversations/${convId}/messages`);
+    const res = await apiFetch(`${API_BASE}/chat/conversations/${convId}/messages`);
     const msgs = await handleResponse<Message[]>(res);
     return msgs.map((m) => {
       let citations: CitationItem[] = [];
@@ -405,11 +507,75 @@ export const api = {
     is_fallback: boolean;
     conversation_id: number;
   }> {
-    const res = await fetch(`${API_BASE}/chat/ask`, {
+    const res = await apiFetch(`${API_BASE}/chat/ask`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(data),
     });
     return handleResponse(res);
+  },
+
+  // 13. Voice Assistant & Speech API
+  async getVoiceCapabilities(): Promise<VoiceCapabilities> {
+    const res = await apiFetch(`${API_BASE}/voice/capabilities`);
+    return handleResponse<VoiceCapabilities>(res);
+  },
+
+  async transcribeAudio(
+    audioBlob: Blob,
+    filename = 'voice_recording.webm',
+    options?: { language?: string; context_hint?: string }
+  ): Promise<VoiceTranscribeResponse> {
+    const form = new FormData();
+    form.append('audio', audioBlob, filename);
+    if (options?.language) form.append('language', options.language);
+    if (options?.context_hint) form.append('context_hint', options.context_hint);
+
+    const res = await apiFetch(`${API_BASE}/voice/transcribe`, {
+      method: 'POST',
+      body: form,
+    });
+    return handleResponse<VoiceTranscribeResponse>(res);
+  },
+
+  // 14. Multi-Student Authentication & Account Switching
+  async registerAccount(data: {
+    username: string;
+    password: string;
+    full_name?: string;
+    email?: string;
+  }): Promise<AuthUser> {
+    const res = await apiFetch(`${API_BASE}/auth/register`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(data),
+    });
+    return handleResponse<AuthUser>(res);
+  },
+
+  async loginAccount(username: string, password: string): Promise<AuthTokenResponse> {
+    const res = await apiFetch(`${API_BASE}/auth/login`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ username, password }),
+    });
+    const data = await handleResponse<AuthTokenResponse>(res);
+    if (data?.access_token) {
+      setAccessToken(data.access_token);
+    }
+    return data;
+  },
+
+  async logoutAccount(): Promise<void> {
+    try {
+      await apiFetch(`${API_BASE}/auth/logout`, { method: 'POST' });
+    } finally {
+      setAccessToken(null);
+    }
+  },
+
+  async getCurrentUser(): Promise<AuthUser> {
+    const res = await apiFetch(`${API_BASE}/auth/me`);
+    return handleResponse<AuthUser>(res);
   },
 };

@@ -1,3 +1,4 @@
+import json
 import uuid
 from pathlib import Path
 from typing import Tuple, Optional, List, Dict, Any
@@ -223,7 +224,10 @@ def _execute_document_indexing(
         embeddings = embedder.embed_batch(texts_to_embed)
 
         for rec, emb in zip(chunk_records, embeddings):
+            rec["embedding_json"] = json.dumps(emb)
             item = dict(rec)
+            item.pop("embedding_json", None)
+            item["document_name"] = doc.filename
             item["topic_name"] = doc.topic_name
             item["embedding"] = emb
             vector_items.append(item)
@@ -326,3 +330,39 @@ def delete_document_with_files(db: Session, document_id: int) -> bool:
 
     # 3. Delete Document record and cascaded DocumentChunk rows in DB
     return delete_document_record(db, doc.id)
+
+
+def save_and_process_text_note(
+    db: Session,
+    title: str,
+    content: str,
+    subject_id: int,
+    unit_number: Optional[int] = None,
+    topic_name: Optional[str] = None,
+    document_type: str = "Study Notes",
+    user_id: Optional[int] = None,
+    ready_status: str = "READY",
+) -> Document:
+    """
+    Saves pasted/dictated plain text study notes as a .txt document and indexes it into RAG.
+    """
+    clean_text = (content or "").strip()
+    if len(clean_text) < 20:
+        raise ValueError("Note content is too short. Please provide at least 20 characters of study notes.")
+
+    clean_title = sanitize_filename((title or "Study Notes").strip())[:60] or "study_notes"
+    if not clean_title.lower().endswith((".txt", ".md")):
+        clean_title = f"{clean_title}.txt"
+
+    file_bytes = clean_text.encode("utf-8")
+    return save_and_process_document(
+        db=db,
+        file_bytes=file_bytes,
+        original_filename=clean_title,
+        subject_id=subject_id,
+        unit_number=unit_number,
+        topic_name=topic_name,
+        document_type=document_type,
+        user_id=user_id,
+        ready_status=ready_status,
+    )

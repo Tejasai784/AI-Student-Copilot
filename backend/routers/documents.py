@@ -5,6 +5,7 @@ import uuid
 from pathlib import Path
 from typing import List, Optional, Dict, Any
 from fastapi import APIRouter, Depends, HTTPException, status, UploadFile, File, Form, BackgroundTasks, Query
+from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
 from backend.deps import get_db_session, get_optional_current_user
@@ -16,11 +17,12 @@ from backend.schemas import (
     DocumentSearchResponse,
     ValidatedCitationResponse,
 )
-from database.models import User, Document, DocumentChunk
-from database.crud import get_documents, get_document_by_id, create_document
+from database.models import User, Document, DocumentChunk, Subject
+from database.crud import get_documents, get_document_by_id, create_document, create_subject
 from services.document_service import (
     validate_document_file,
     save_and_process_document,
+    save_and_process_text_note,
     delete_document_with_files,
     process_document_background,
 )
@@ -31,19 +33,45 @@ from backend.config import settings
 router = APIRouter(prefix="/api/v1/documents", tags=["Documents"])
 
 
+class TextNoteUploadRequest(BaseModel):
+    title: str = Field(..., min_length=2, max_length=120)
+    content: str = Field(..., min_length=20)
+    subject_id: Optional[int] = None
+    unit_number: Optional[int] = Field(None, ge=1, le=20)
+    topic_name: Optional[str] = Field(None, max_length=160)
+    document_type: str = Field("Study Notes", max_length=64)
+
+
+def _resolve_or_create_subject_id(db: Session, subject_id: Optional[int], user_id: int) -> int:
+    """Resolves a valid subject ID or provisions a default General Studies subject for this student."""
+    if subject_id is not None and subject_id > 0:
+        return subject_id
+    from database.crud import get_subjects
+    user_subjects = get_subjects(db, user_id=user_id)
+    if user_subjects:
+        return user_subjects[0].id
+    sub = create_subject(
+        db=db,
+        name="General Studies",
+        code="GEN101",
+        semester="All",
+        description="Default course workspace for uploaded notes and materials.",
+        user_id=user_id,
+    )
+    db.commit()
+    db.refresh(sub)
+    return sub.id
+
+
 @router.get("", response_model=ApiResponse[List[DocumentResponse]])
 def list_documents(
     subject_id: Optional[int] = None,
     db: Session = Depends(get_db_session),
     user: Optional[User] = Depends(get_optional_current_user)
 ):
-    """Retrieves uploaded documents, optionally filtered by subject and scoped to current user."""
-    query = db.query(Document)
-    if subject_id is not None:
-        query = query.filter(Document.subject_id == subject_id)
-    if user and user.role != "admin":
-        query = query.filter(Document.user_id.in_([user.id, 1]))
-    docs = query.order_by(Document.created_at.desc()).all()
+    """Retrieves uploaded documents, optionally filtered by subject and strictly scoped to current student."""
+    user_id = user.id if user else 1
+    docs = get_documents(db, subject_id=subject_id, user_id=user_id)
 
     return ApiResponse(
         success=True,
@@ -55,7 +83,7 @@ def list_documents(
 async def upload_document(
     background_tasks: BackgroundTasks,
     file: UploadFile = File(...),
-    subject_id: int = Form(...),
+    subject_id: Optional[int] = Form(None),
     unit_number: Optional[int] = Form(None),
     topic_name: Optional[str] = Form(None),
     document_type: str = Form("Lecture Notes"),
@@ -83,6 +111,7 @@ async def upload_document(
         raise HTTPException(status_code=status_code, detail=err_msg)
 
     user_id = user.id if user else 1
+    resolved_subject_id = _resolve_or_create_subject_id(db, subject_id, user_id)
 
     # 2. Asynchronous background task path
     if background:
@@ -105,7 +134,7 @@ async def upload_document(
             stored_filename=stored_filename,
             file_path=str(destination_path),
             file_size=len(file_bytes),
-            subject_id=subject_id,
+            subject_id=resolved_subject_id,
             unit_number=unit_number,
             topic_name=topic_name,
             document_type=document_type
@@ -130,7 +159,7 @@ async def upload_document(
             db=db,
             file_bytes=file_bytes,
             original_filename=filename,
-            subject_id=subject_id,
+            subject_id=resolved_subject_id,
             unit_number=unit_number,
             topic_name=topic_name,
             document_type=document_type,
@@ -146,6 +175,41 @@ async def upload_document(
         raise HTTPException(
             status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
             detail=f"Document processing failed: {str(e)}"
+        )
+
+
+@router.post("/upload-text", response_model=ApiResponse[DocumentResponse])
+def upload_text_note(
+    req: TextNoteUploadRequest,
+    db: Session = Depends(get_db_session),
+    user: Optional[User] = Depends(get_optional_current_user),
+):
+    """Creates and immediately indexes a plain-text or Markdown study note into RAG."""
+    user_id = user.id if user else 1
+    resolved_subject_id = _resolve_or_create_subject_id(db, req.subject_id, user_id)
+    try:
+        doc = save_and_process_text_note(
+            db=db,
+            title=req.title,
+            content=req.content,
+            subject_id=resolved_subject_id,
+            unit_number=req.unit_number,
+            topic_name=req.topic_name,
+            document_type=req.document_type,
+            user_id=user_id,
+            ready_status="READY",
+        )
+        return ApiResponse(
+            success=True,
+            data=DocumentResponse.model_validate(doc),
+            message="Study notes saved and indexed successfully.",
+        )
+    except ValueError as e:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(e))
+    except Exception as e:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail=f"Failed to index study notes: {str(e)}",
         )
 
 
@@ -168,16 +232,34 @@ def search_documents(
         subject_id=subject_id,
         unit_number=unit_number,
         user_id=user_id,
+        db=db,
     )
+    doc_ids = {c.get("document_id") for c in retrieval.chunks if c.get("document_id")}
+    doc_name_map: Dict[int, str] = {}
+    if doc_ids:
+        docs_in_db = db.query(Document).filter(Document.id.in_(doc_ids)).all()
+        doc_name_map = {d.id: d.filename for d in docs_in_db}
 
-    citations = validate_citations(retrieval.chunks)
+    enriched_chunks: List[Dict[str, Any]] = []
+    for c in retrieval.chunks:
+        item = dict(c)
+        did = item.get("document_id")
+        item["document_name"] = (
+            item.get("document_name")
+            or (doc_name_map.get(did) if did else None)
+            or f"Document #{did or '?'}"
+        )
+        item["similarity_score"] = float(item.get("score", 0.0))
+        enriched_chunks.append(item)
+
+    citations = validate_citations(enriched_chunks)
 
     return ApiResponse(
         success=True,
         data=DocumentSearchResponse(
             query=query,
-            total_results=len(retrieval.chunks),
-            chunks=retrieval.chunks,
+            total_results=len(enriched_chunks),
+            chunks=enriched_chunks,
             citations=[ValidatedCitationResponse(**c) for c in citations],
             user_id=user_id
         )

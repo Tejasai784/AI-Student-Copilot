@@ -5,6 +5,7 @@ import json
 from datetime import date, datetime, timezone
 from typing import Any, Dict, List, Optional
 
+from sqlalchemy import or_
 from sqlalchemy.orm import Session
 
 from backend.logging_config import logger
@@ -39,12 +40,21 @@ def _loads(raw: Optional[str], default: Any = None) -> Any:
 # Settings
 # ---------------------------------------------------------------------------
 
-def get_student_settings(db: Session) -> Optional[StudentSettings]:
-    return db.query(StudentSettings).first()
+def _scope_user(query, column, user_id: Optional[int]):
+    if user_id is None:
+        return query
+    if user_id == 1:
+        return query.filter(or_(column == 1, column.is_(None)))
+    return query.filter(column == user_id)
 
 
-def upsert_student_settings(db: Session, **kwargs) -> StudentSettings:
-    settings_row = get_student_settings(db)
+def get_student_settings(db: Session, user_id: Optional[int] = None) -> Optional[StudentSettings]:
+    q = _scope_user(db.query(StudentSettings), StudentSettings.user_id, user_id)
+    return q.order_by(StudentSettings.id.asc()).first()
+
+
+def upsert_student_settings(db: Session, user_id: Optional[int] = None, **kwargs) -> StudentSettings:
+    settings_row = get_student_settings(db, user_id=user_id)
     allowed = {
         "preferred_provider",
         "default_answer_style",
@@ -54,9 +64,11 @@ def upsert_student_settings(db: Session, **kwargs) -> StudentSettings:
         "theme",
     }
     if settings_row is None:
-        settings_row = StudentSettings()
+        settings_row = StudentSettings(user_id=user_id)
         db.add(settings_row)
         db.flush()
+    elif user_id is not None and settings_row.user_id is None:
+        settings_row.user_id = user_id
     for key, value in kwargs.items():
         if key in allowed and value is not None:
             setattr(settings_row, key, value)
@@ -118,8 +130,10 @@ def create_exam_attempt(
     time_limit_seconds: Optional[int] = None,
     exam_kind: str = "practice",
     grounded: bool = False,
+    user_id: Optional[int] = None,
 ) -> ExamAttempt:
     attempt = ExamAttempt(
+        user_id=user_id,
         title=title.strip() or "Practice Exam",
         exam_kind=exam_kind,
         subject_id=subject_id,
@@ -167,8 +181,12 @@ def get_exam_attempt(db: Session, attempt_id: int) -> Optional[ExamAttempt]:
     return db.query(ExamAttempt).filter(ExamAttempt.id == attempt_id).first()
 
 
-def get_exam_attempts(db: Session, status: Optional[str] = None) -> List[ExamAttempt]:
-    q = db.query(ExamAttempt)
+def get_exam_attempts(
+    db: Session,
+    status: Optional[str] = None,
+    user_id: Optional[int] = None,
+) -> List[ExamAttempt]:
+    q = _scope_user(db.query(ExamAttempt), ExamAttempt.user_id, user_id)
     if status:
         q = q.filter(ExamAttempt.status == status)
     return q.order_by(ExamAttempt.created_at.desc()).all()
@@ -236,6 +254,18 @@ def finalize_attempt(
     return attempt
 
 
+def _coerce_text(value: Any) -> Optional[str]:
+    if value is None:
+        return None
+    if isinstance(value, str):
+        return value
+    if isinstance(value, (list, tuple)):
+        return "\n".join(str(item).strip() for item in value if str(item).strip())
+    if isinstance(value, dict):
+        return json.dumps(value, ensure_ascii=False)
+    return str(value)
+
+
 def save_evaluation(
     db: Session,
     answer: ExamAnswer,
@@ -249,7 +279,7 @@ def save_evaluation(
     incorrect_concepts: Optional[List[str]] = None,
     explanation: Optional[str] = None,
     model_answer: Optional[str] = None,
-    improvement_suggestions: Optional[str] = None,
+    improvement_suggestions: Optional[Any] = None,
 ) -> ExamAnswer:
     answer.score = float(score)
     answer.max_marks = float(max_marks)
@@ -258,9 +288,9 @@ def save_evaluation(
     answer.key_concepts_json = _dumps(key_concepts or [])
     answer.missing_concepts_json = _dumps(missing_concepts or [])
     answer.incorrect_concepts_json = _dumps(incorrect_concepts or [])
-    answer.explanation = explanation
-    answer.model_answer = model_answer
-    answer.improvement_suggestions = improvement_suggestions
+    answer.explanation = _coerce_text(explanation)
+    answer.model_answer = _coerce_text(model_answer)
+    answer.improvement_suggestions = _coerce_text(improvement_suggestions)
     answer.evaluated_at = utc_now()
     db.flush()
     return answer
@@ -278,11 +308,14 @@ def create_study_plan(
     exam_focus: Optional[str] = None,
     notes: Optional[str] = None,
     archive_previous: bool = True,
+    user_id: Optional[int] = None,
 ) -> StudyPlan:
     if archive_previous:
-        for plan in db.query(StudyPlan).filter(StudyPlan.status == "ACTIVE").all():
+        prev_q = _scope_user(db.query(StudyPlan), StudyPlan.user_id, user_id)
+        for plan in prev_q.filter(StudyPlan.status == "ACTIVE").all():
             plan.status = "ARCHIVED"
     plan = StudyPlan(
+        user_id=user_id,
         title=title.strip(),
         horizon=horizon,
         status="ACTIVE",
@@ -311,17 +344,18 @@ def create_study_plan(
     return plan
 
 
-def get_active_study_plan(db: Session) -> Optional[StudyPlan]:
+def get_active_study_plan(db: Session, user_id: Optional[int] = None) -> Optional[StudyPlan]:
+    q = _scope_user(db.query(StudyPlan), StudyPlan.user_id, user_id)
     return (
-        db.query(StudyPlan)
-        .filter(StudyPlan.status == "ACTIVE")
+        q.filter(StudyPlan.status == "ACTIVE")
         .order_by(StudyPlan.created_at.desc())
         .first()
     )
 
 
-def get_study_plans(db: Session) -> List[StudyPlan]:
-    return db.query(StudyPlan).order_by(StudyPlan.created_at.desc()).all()
+def get_study_plans(db: Session, user_id: Optional[int] = None) -> List[StudyPlan]:
+    q = _scope_user(db.query(StudyPlan), StudyPlan.user_id, user_id)
+    return q.order_by(StudyPlan.created_at.desc()).all()
 
 
 def get_study_task(db: Session, task_id: int) -> Optional[StudyTask]:

@@ -24,16 +24,19 @@ def get_profile(
     db: Session = Depends(get_db_session),
     user: Optional[User] = Depends(get_optional_current_user)
 ):
-    """Retrieves the student academic profile."""
-    profile = get_student_profile(db)
+    """Retrieves the student academic profile for the active student."""
+    user_id = user.id if user else 1
+    profile = get_student_profile(db, user_id=user_id)
     if not profile:
+        default_name = (user.full_name or user.username) if user and user.id != 1 else "Alex Mercer"
         profile = create_or_update_student_profile(
             db=db,
-            name="Alex Mercer",
+            name=default_name,
             course="B.Tech Computer Science & Engineering",
             branch="Computer Science",
             year="3rd Year",
-            semester="6th Semester"
+            semester="6th Semester",
+            user_id=user_id,
         )
     return ApiResponse(success=True, data=ProfileResponse.model_validate(profile))
 
@@ -44,14 +47,16 @@ def update_profile(
     db: Session = Depends(get_db_session),
     user: Optional[User] = Depends(get_optional_current_user)
 ):
-    """Updates the student academic profile."""
+    """Updates the active student's academic profile."""
+    user_id = user.id if user else 1
     profile = create_or_update_student_profile(
         db=db,
         name=req.name,
         course=req.course,
         branch=req.branch,
         year=req.year,
-        semester=req.semester
+        semester=req.semester,
+        user_id=user_id,
     )
     return ApiResponse(success=True, data=ProfileResponse.model_validate(profile), message="Profile updated.")
 
@@ -62,9 +67,10 @@ def get_settings_endpoint(
     user: Optional[User] = Depends(get_optional_current_user)
 ):
     """Retrieves student learning preferences."""
-    stg = get_student_settings(db)
+    user_id = user.id if user else 1
+    stg = get_student_settings(db, user_id=user_id)
     if not stg:
-        stg = upsert_student_settings(db)
+        stg = upsert_student_settings(db, user_id=user_id)
     return ApiResponse(
         success=True,
         data={
@@ -94,8 +100,10 @@ def update_settings_endpoint(
     user: Optional[User] = Depends(get_optional_current_user)
 ):
     """Updates student learning preferences."""
+    user_id = user.id if user else 1
     stg = upsert_student_settings(
         db=db,
+        user_id=user_id,
         preferred_provider=req.preferred_provider,
         default_answer_style=req.default_answer_style,
         default_difficulty=req.default_difficulty,
@@ -122,6 +130,7 @@ def get_dashboard(
     db: Session = Depends(get_db_session),
     user: Optional[User] = Depends(get_optional_current_user)
 ):
-    """Returns overview metrics for dashboard."""
-    summary = get_dashboard_summary(db)
+    """Returns overview metrics for dashboard scoped to active student."""
+    user_id = user.id if user else 1
+    summary = get_dashboard_summary(db, user_id=user_id)
     return ApiResponse(success=True, data=summary)

@@ -28,12 +28,15 @@ export default {
         },
         spark: {
           DEFAULT: 'var(--color-spark)',
+          amber: 'var(--color-spark)',
         },
         weak: {
           DEFAULT: 'var(--color-weak)',
+          rose: 'var(--color-weak)',
         },
         good: {
           DEFAULT: 'var(--color-good)',
+          leaf: 'var(--color-good)',
         },
       },
       fontFamily: {

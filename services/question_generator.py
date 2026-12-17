@@ -72,6 +72,8 @@ def _normalize_question(raw: Dict[str, Any], fallback_type: str, difficulty: str
     options = raw.get("options") or []
     if isinstance(options, str):
         options = [o.strip() for o in options.split("\n") if o.strip()]
+    if qtype == "TRUE_FALSE" and not options:
+        options = ["True", "False"]
     marks = float(raw.get("max_marks") or DEFAULT_MARKS.get(qtype, 1))
     if qtype == "LONG" and marks not in LONG_MARK_OPTIONS:
         marks = 5.0
@@ -106,6 +108,7 @@ def _heuristic_from_chunk(chunk: Dict[str, Any], qtype: str, difficulty: str, in
             {
                 "question_type": "TRUE_FALSE",
                 "question_text": f"True or False: {seed}",
+                "options": ["True", "False"],
                 "correct_answer": "True",
                 "max_marks": 1,
                 "explanation": "The statement is taken from the study material.",
@@ -221,7 +224,7 @@ def _heuristic_general(qtype: str, difficulty: str, topic: str, index: int) -> D
 
 
 def _llm_questions(
-    context: str,
+    context: Optional[str],
     types: List[str],
     count: int,
     difficulty: str,
@@ -229,24 +232,35 @@ def _llm_questions(
 ) -> List[Dict[str, Any]]:
     system = (
         "You generate university exam questions. "
-        "Return ONLY a JSON array. No markdown. "
-        "Each item: question_type, question_text, options (array), correct_answer, "
-        "max_marks, difficulty, topic_name, explanation. "
-        "Ground questions in the provided study material. Do not invent citations."
+        "Return ONLY a JSON array. No markdown fences. "
+        "Each item: question_type, question_text, options (array: 4 options for MCQ/MULTI_SELECT, [\"True\", \"False\"] for TRUE_FALSE, [] for SHORT/LONG/CODE), "
+        "correct_answer, max_marks, difficulty, topic_name, explanation. "
+        "Do not invent fake document citations."
     )
-    user = (
-        f"Difficulty: {difficulty}\n"
-        f"Topic: {topic_name or 'from material'}\n"
-        f"Requested types (cycle as needed): {', '.join(types)}\n"
-        f"Number of questions: {count}\n"
-        f"Use SHORT=2 marks, LONG=5 or 10 marks, MCQ/TRUE_FALSE=1, CODE=5, MULTI_SELECT=2.\n\n"
-        f"STUDY MATERIAL:\n{context[:5500]}"
-    )
+    if context and context.strip():
+        user = (
+            f"Difficulty: {difficulty}\n"
+            f"Topic: {topic_name or 'from material'}\n"
+            f"Requested types (cycle as needed): {', '.join(types)}\n"
+            f"Number of questions: {count}\n"
+            f"Use SHORT=2 marks, LONG=5 or 10 marks, MCQ/TRUE_FALSE=1, CODE=5, MULTI_SELECT=2.\n"
+            f"Ground every question strictly in the provided study material.\n\n"
+            f"STUDY MATERIAL:\n{context[:5500]}"
+        )
+    else:
+        user = (
+            f"Difficulty: {difficulty}\n"
+            f"Topic: {topic_name or 'Computer Science & General Academic Fundamentals'}\n"
+            f"Requested types (cycle as needed): {', '.join(types)}\n"
+            f"Number of questions: {count}\n"
+            f"Use SHORT=2 marks, LONG=5 or 10 marks, MCQ/TRUE_FALSE=1, CODE=5, MULTI_SELECT=2.\n"
+            f"Generate clear, accurate, realistic academic questions with plausible distractors and concise explanations."
+        )
     text, _model = call_llm(user, system)
     parsed = _parse_json_list(text)
     results = []
-    for item in parsed:
-        q = _normalize_question(item, types[0], difficulty, None)
+    for i, item in enumerate(parsed):
+        q = _normalize_question(item, types[i % len(types)], difficulty, None)
         if q:
             results.append(q)
     return results
@@ -264,7 +278,8 @@ def generate_questions(
 ) -> Dict[str, Any]:
     """
     Returns {questions, grounded, sources}.
-    Prefers RAG-grounded generation; falls back to syllabus/heuristic.
+    Prefers RAG-grounded LLM generation; uses general LLM generation if ungrounded;
+    falls back to heuristics when no LLM is configured.
     """
     types = [t.upper().replace(" ", "_") for t in (question_types or ["MCQ", "SHORT", "TRUE_FALSE"])]
     types = [t if t in QUESTION_TYPES else "SHORT" for t in types] or ["SHORT"]
@@ -277,11 +292,13 @@ def generate_questions(
     grounded = bool(chunks)
 
     questions: List[Dict[str, Any]] = []
-    if grounded and llm_available():
+    if llm_available():
         try:
-            from rag.retriever import build_context_block
-
-            questions = _llm_questions(build_context_block(chunks), types, count, difficulty, topic_name)
+            if grounded:
+                from rag.retriever import build_context_block
+                questions = _llm_questions(build_context_block(chunks), types, count, difficulty, topic_name)
+            elif topic_name and topic_name.strip():
+                questions = _llm_questions(None, types, count, difficulty, topic_name.strip())
         except Exception as exc:
             logger.warning(f"LLM question generation failed, using heuristic: {type(exc).__name__}")
             questions = []

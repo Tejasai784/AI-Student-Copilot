@@ -25,7 +25,8 @@ def get_current_plan(
     user: Optional[User] = Depends(get_optional_current_user)
 ):
     """Retrieves the active study plan and its scheduled tasks."""
-    plan = get_active_study_plan(db)
+    user_id = user.id if user else 1
+    plan = get_active_study_plan(db, user_id=user_id)
     if not plan:
         return ApiResponse(success=True, data=None, message="No active study plan found.")
 
@@ -50,15 +51,15 @@ def generate_new_plan(
     user: Optional[User] = Depends(get_optional_current_user)
 ):
     """Generates an adaptive daily or weekly study schedule based on weak topics and syllabus."""
+    user_id = user.id if user else 1
     plan = generate_study_plan(
         db=db,
         horizon=req.horizon,
         exam_focus=req.exam_focus,
-        session_minutes=req.daily_minutes
+        session_minutes=req.daily_minutes,
+        user_id=user_id,
     )
-    if user and hasattr(plan, "user_id"):
-        plan.user_id = user.id
-        db.commit()
+    db.commit()
 
     tasks = [StudyTaskResponse.model_validate(t) for t in sorted(plan.tasks, key=lambda x: (x.scheduled_date, x.priority))]
     plan_dict = {

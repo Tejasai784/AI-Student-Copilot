@@ -21,6 +21,7 @@ export const PlannerView: React.FC = () => {
   const [examFocus, setExamFocus] = useState('Midterms');
   const [dailyMinutes, setDailyMinutes] = useState(60);
   const [generating, setGenerating] = useState(false);
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
   const loadPlan = async () => {
     try {
@@ -40,16 +41,18 @@ export const PlannerView: React.FC = () => {
 
   const handleToggleTask = async (taskId: number) => {
     try {
+      setErrorMsg(null);
       await api.toggleStudyTask(taskId);
       await loadPlan();
     } catch (err: any) {
-      alert(`Toggle failed: ${err.message}`);
+      setErrorMsg(`Toggle failed: ${err.message}`);
     }
   };
 
   const handleGeneratePlan = async (e: React.FormEvent) => {
     e.preventDefault();
     try {
+      setErrorMsg(null);
       setGenerating(true);
       const newPlan = await api.generateStudyPlan({
         horizon,
@@ -59,7 +62,7 @@ export const PlannerView: React.FC = () => {
       setPlan(newPlan);
       setShowGenerateModal(false);
     } catch (err: any) {
-      alert(`Plan generation failed: ${err.message}`);
+      setErrorMsg(`Plan generation failed: ${err.message}`);
     } finally {
       setGenerating(false);
     }
@@ -101,6 +104,15 @@ export const PlannerView: React.FC = () => {
           </button>
         </div>
       </div>
+
+      {errorMsg && (
+        <div className="p-3.5 rounded-xl bg-weak-rose/10 border border-weak-rose/30 text-weak-rose text-xs flex items-center justify-between gap-2">
+          <span>{errorMsg}</span>
+          <button type="button" onClick={() => setErrorMsg(null)} className="font-semibold underline">
+            Dismiss
+          </button>
+        </div>
+      )}
 
       {loading ? (
         <div className="py-20 text-center text-xs text-ink-muted">Loading your schedule...</div>

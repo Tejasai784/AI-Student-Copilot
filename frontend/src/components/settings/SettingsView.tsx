@@ -10,6 +10,9 @@ import {
   Shield,
   Layers,
   Sparkles,
+  RefreshCw,
+  Key,
+  AlertCircle,
 } from 'lucide-react';
 import { useTheme } from '../../context/ThemeContext';
 import { api } from '../../lib/api';
@@ -41,6 +44,12 @@ export const SettingsView: React.FC = () => {
   const [loading, setLoading] = useState(true);
   const [savingProfile, setSavingProfile] = useState(false);
   const [savingSettings, setSavingSettings] = useState(false);
+  const [testingConn, setTestingConn] = useState(false);
+  const [savingKey, setSavingKey] = useState(false);
+  const [geminiApiKeyInput, setGeminiApiKeyInput] = useState('');
+  const [geminiModelInput, setGeminiModelInput] = useState('');
+  const [openaiApiKeyInput, setOpenaiApiKeyInput] = useState('');
+  const [providerMsg, setProviderMsg] = useState<string | null>(null);
   const [saveSuccessMsg, setSaveSuccessMsg] = useState<string | null>(null);
 
   useEffect(() => {
@@ -58,10 +67,78 @@ export const SettingsView: React.FC = () => {
       setProfile(prof);
       setSettingsData(stg);
       setTelemetry(tel);
+      if (tel?.gemini?.model) setGeminiModelInput(tel.gemini.model);
     } catch (err) {
       console.error('Failed to load settings:', err);
     } finally {
       setLoading(false);
+    }
+  };
+
+  const handleTestConnection = async () => {
+    try {
+      setTestingConn(true);
+      setProviderMsg(null);
+      const res = await api.testProviderConnection();
+      if (res.telemetry) {
+        setTelemetry(res.telemetry);
+      } else {
+        const fresh = await api.getProvidersTelemetry(true);
+        setTelemetry(fresh);
+      }
+      setProviderMsg(
+        res.connected
+          ? `Connected cleanly: ${res.provider_name}`
+          : `Connection check failed: ${res.detail}`
+      );
+      window.dispatchEvent(new Event('asip-provider-updated'));
+    } catch (err: any) {
+      setProviderMsg(`Connection check failed: ${err.message}`);
+    } finally {
+      setTestingConn(false);
+    }
+  };
+
+  const handleSaveApiKey = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!geminiApiKeyInput.trim() && !geminiModelInput.trim() && !openaiApiKeyInput.trim()) return;
+    try {
+      setSavingKey(true);
+      setProviderMsg(null);
+      const tel = await api.configureProviders({
+        gemini_api_key: geminiApiKeyInput.trim() || undefined,
+        gemini_model: geminiModelInput.trim() || undefined,
+        openai_api_key: openaiApiKeyInput.trim() || undefined,
+      });
+      setTelemetry(tel);
+      setGeminiApiKeyInput('');
+      setOpenaiApiKeyInput('');
+      setProviderMsg(
+        tel.gemini.connection === 'SUCCESS'
+          ? `Provider config verified (${tel.active_provider}).`
+          : `Saved settings, but connection reported: ${tel.gemini.detail}`
+      );
+      window.dispatchEvent(new Event('asip-provider-updated'));
+    } catch (err: any) {
+      setProviderMsg(`Could not update API config: ${err.message}`);
+    } finally {
+      setSavingKey(false);
+    }
+  };
+
+  const handleClearOpenaiKey = async () => {
+    try {
+      setSavingKey(true);
+      setProviderMsg(null);
+      const tel = await api.configureProviders({ openai_api_key: '' });
+      setTelemetry(tel);
+      setOpenaiApiKeyInput('');
+      setProviderMsg('Cleared expired OpenAI fallback key cleanly.');
+      window.dispatchEvent(new Event('asip-provider-updated'));
+    } catch (err: any) {
+      setProviderMsg(`Could not clear OpenAI key: ${err.message}`);
+    } finally {
+      setSavingKey(false);
     }
   };
 
@@ -320,55 +397,141 @@ export const SettingsView: React.FC = () => {
           </div>
         </div>
 
-        {/* AI Provider Telemetry Status */}
+        {/* AI Provider Telemetry Status & Key Setup */}
         <div className="bg-surface border border-border rounded-2xl p-6 shadow-sm space-y-4">
-          <div className="flex items-center gap-3 border-b border-border pb-4">
-            <div className="h-10 w-10 rounded-xl bg-focus/10 text-focus flex items-center justify-center">
-              <Cpu size={20} />
+          <div className="flex items-center justify-between border-b border-border pb-4 gap-2">
+            <div className="flex items-center gap-3">
+              <div className="h-10 w-10 rounded-xl bg-focus/10 text-focus flex items-center justify-center">
+                <Cpu size={20} />
+              </div>
+              <div>
+                <h2 className="font-heading font-bold text-base text-ink">AI Provider Status</h2>
+                <p className="text-xs text-ink-muted">Live Gemini &amp; OpenAI diagnostics</p>
+              </div>
             </div>
-            <div>
-              <h2 className="font-heading font-bold text-base text-ink">AI Provider Status</h2>
-              <p className="text-xs text-ink-muted">Dual-engine circuit breaker routing</p>
-            </div>
+            <button
+              type="button"
+              onClick={handleTestConnection}
+              disabled={testingConn}
+              className="px-3 py-1.5 rounded-lg border border-border bg-canvas hover:bg-surface-muted text-xs font-semibold text-ink flex items-center gap-1.5 transition-colors disabled:opacity-50"
+            >
+              <RefreshCw size={13} className={testingConn ? 'animate-spin' : ''} />
+              <span>{testingConn ? 'Testing...' : 'Test Connection'}</span>
+            </button>
           </div>
+
+          {providerMsg && (
+            <div
+              className={`p-3 rounded-xl text-xs border flex items-start gap-2 ${
+                telemetry?.gemini.connection === 'SUCCESS'
+                  ? 'bg-good-leaf/10 border-good-leaf/25 text-good-leaf'
+                  : 'bg-weak-rose/10 border-weak-rose/25 text-weak-rose'
+              }`}
+            >
+              <AlertCircle size={14} className="flex-shrink-0 mt-0.5" />
+              <span>{providerMsg}</span>
+            </div>
+          )}
 
           {telemetry ? (
             <div className="space-y-3 text-xs">
-              <div className="p-3 rounded-xl border border-border bg-canvas flex items-center justify-between">
-                <div>
-                  <span className="font-semibold text-ink block">Google Gemini</span>
-                  <span className="text-[11px] text-ink-muted font-mono">{telemetry.gemini.model}</span>
+              <div className="p-3 rounded-xl border border-border bg-canvas space-y-1">
+                <div className="flex items-center justify-between">
+                  <div>
+                    <span className="font-semibold text-ink block">Google Gemini</span>
+                    <span className="text-[11px] text-ink-muted font-mono">{telemetry.gemini.model}</span>
+                  </div>
+                  <span
+                    className={`px-2 py-0.5 rounded text-[11px] font-mono font-bold ${
+                      telemetry.gemini.configured && telemetry.gemini.connection === 'SUCCESS'
+                        ? 'bg-good-leaf/10 text-good-leaf'
+                        : 'bg-weak-rose/10 text-weak-rose'
+                    }`}
+                  >
+                    {telemetry.gemini.connection}
+                  </span>
                 </div>
-                <span
-                  className={`px-2 py-0.5 rounded text-[11px] font-mono font-bold ${
-                    telemetry.gemini.configured && telemetry.gemini.connection === 'SUCCESS'
-                      ? 'bg-good-leaf/10 text-good-leaf'
-                      : 'bg-weak-rose/10 text-weak-rose'
-                  }`}
-                >
-                  {telemetry.gemini.connection}
-                </span>
+                {telemetry.gemini.connection !== 'SUCCESS' && telemetry.gemini.detail && (
+                  <p className="text-[11px] text-weak-rose break-all">{telemetry.gemini.detail}</p>
+                )}
               </div>
 
-              <div className="p-3 rounded-xl border border-border bg-canvas flex items-center justify-between">
-                <div>
-                  <span className="font-semibold text-ink block">OpenAI</span>
-                  <span className="text-[11px] text-ink-muted font-mono">{telemetry.openai.model}</span>
+              <div className="p-3 rounded-xl border border-border bg-canvas space-y-1">
+                <div className="flex items-center justify-between">
+                  <div>
+                    <span className="font-semibold text-ink block">OpenAI Fallback</span>
+                    <span className="text-[11px] text-ink-muted font-mono">{telemetry.openai.model}</span>
+                  </div>
+                  <span
+                    className={`px-2 py-0.5 rounded text-[11px] font-mono font-bold ${
+                      telemetry.openai.connection === 'SUCCESS'
+                        ? 'bg-good-leaf/10 text-good-leaf'
+                        : telemetry.openai.connection === 'FAILED'
+                        ? 'bg-weak-rose/10 text-weak-rose'
+                        : 'bg-surface-muted text-ink-muted'
+                    }`}
+                  >
+                    {telemetry.openai.connection || (telemetry.openai.configured ? 'CONFIGURED' : 'NOT CONFIGURED')}
+                  </span>
                 </div>
-                <span
-                  className={`px-2 py-0.5 rounded text-[11px] font-mono font-bold ${
-                    telemetry.openai.configured
-                      ? 'bg-good-leaf/10 text-good-leaf'
-                      : 'bg-surface-muted text-ink-muted'
-                  }`}
-                >
-                  {telemetry.openai.configured ? 'CONFIGURED' : 'OFFLINE'}
-                </span>
+                {telemetry.openai.connection === 'FAILED' && telemetry.openai.detail && (
+                  <div className="flex items-center justify-between gap-2 pt-1">
+                    <p className="text-[11px] text-weak-rose line-clamp-2 flex-1">
+                      {telemetry.openai.detail}
+                    </p>
+                    <button
+                      type="button"
+                      onClick={handleClearOpenaiKey}
+                      disabled={savingKey}
+                      className="text-[11px] font-semibold text-ink underline hover:text-weak-rose flex-shrink-0"
+                    >
+                      Clear Expired Key
+                    </button>
+                  </div>
+                )}
               </div>
 
               <div className="text-[11px] text-ink-muted text-center pt-1 font-mono">
                 Active Provider: <strong className="text-focus">{telemetry.active_provider}</strong>
               </div>
+
+              {/* Configure Gemini & OpenAI Key Form */}
+              <form onSubmit={handleSaveApiKey} className="pt-3 border-t border-border space-y-2.5">
+                <div className="flex items-center gap-1.5 text-ink font-semibold">
+                  <Key size={13} className="text-focus" />
+                  <span>Update AI Keys &amp; Model (.env)</span>
+                </div>
+                <input
+                  type="password"
+                  value={geminiApiKeyInput}
+                  onChange={(e) => setGeminiApiKeyInput(e.target.value)}
+                  placeholder="Paste new GEMINI_API_KEY (optional)"
+                  className="w-full px-3 py-2 rounded-lg border border-border bg-canvas text-ink text-xs focus:outline-none focus:border-focus"
+                />
+                <input
+                  type="password"
+                  value={openaiApiKeyInput}
+                  onChange={(e) => setOpenaiApiKeyInput(e.target.value)}
+                  placeholder="Paste new OPENAI_API_KEY sk-... fallback (optional)"
+                  className="w-full px-3 py-2 rounded-lg border border-border bg-canvas text-ink text-xs focus:outline-none focus:border-focus"
+                />
+                <div className="flex items-center gap-2">
+                  <input
+                    type="text"
+                    value={geminiModelInput}
+                    onChange={(e) => setGeminiModelInput(e.target.value)}
+                    placeholder="gemini-3.5-flash"
+                    className="flex-1 px-3 py-2 rounded-lg border border-border bg-canvas text-ink text-xs font-mono focus:outline-none focus:border-focus"
+                  />
+                  <button
+                    type="submit"
+                    disabled={savingKey}
+                    className="px-4 py-2 rounded-lg bg-focus text-white font-semibold text-xs hover:bg-focus-hover disabled:opacity-50"
+                  >
+                    {savingKey ? 'Saving...' : 'Save & Test'}
+                  </button>
+                </div>
+              </form>
             </div>
           ) : (
             <div className="text-xs text-ink-muted py-4 text-center">Detecting AI provider connections...</div>

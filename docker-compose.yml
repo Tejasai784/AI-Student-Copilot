@@ -1,6 +1,22 @@
 version: '3.8'
 
 services:
+  postgres:
+    image: postgres:16-alpine
+    container_name: asip_postgres
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-asip_user}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-asip_dev_password}
+      POSTGRES_DB: ${POSTGRES_DB:-ai_student_copilot}
+    volumes:
+      - asip_postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-asip_user} -d ${POSTGRES_DB:-ai_student_copilot}"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
   asip-backend:
     build:
       context: .
@@ -9,8 +25,12 @@ services:
     restart: unless-stopped
     ports:
       - "8000:8000"
+    depends_on:
+      postgres:
+        condition: service_healthy
     environment:
       - APP_ENV=production
+      - DATABASE_URL=${DATABASE_URL:-postgresql://asip_user:asip_dev_password@postgres:5432/ai_student_copilot}
       - GEMINI_API_KEY=${GEMINI_API_KEY:-}
       - OPENAI_API_KEY=${OPENAI_API_KEY:-}
       - JWT_SECRET_KEY=${JWT_SECRET_KEY:-asip_v2_production_secret_key_change_in_prod}
@@ -31,7 +51,11 @@ services:
     command: ["streamlit", "run", "app.py", "--server.port=8501", "--server.address=0.0.0.0"]
     ports:
       - "8501:8501"
+    depends_on:
+      postgres:
+        condition: service_healthy
     environment:
+      - DATABASE_URL=${DATABASE_URL:-postgresql://asip_user:asip_dev_password@postgres:5432/ai_student_copilot}
       - GEMINI_API_KEY=${GEMINI_API_KEY:-}
       - OPENAI_API_KEY=${OPENAI_API_KEY:-}
     volumes:
@@ -40,3 +64,5 @@ services:
 volumes:
   asip_data:
     name: asip_data_volume
+  asip_postgres_data:
+    name: asip_postgres_data_volume

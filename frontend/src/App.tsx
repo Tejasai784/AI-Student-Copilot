@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { ThemeProvider } from './context/ThemeContext';
 import { AppShell, NavTab } from './components/layout/AppShell';
@@ -73,10 +73,21 @@ export const AppContent: React.FC = () => {
 };
 
 export const App: React.FC = () => {
+  const [authRevision, setAuthRevision] = useState(0);
+
+  useEffect(() => {
+    const onAuthChanged = () => {
+      queryClient.clear();
+      setAuthRevision((r) => r + 1);
+    };
+    window.addEventListener('asip-auth-changed', onAuthChanged);
+    return () => window.removeEventListener('asip-auth-changed', onAuthChanged);
+  }, []);
+
   return (
     <QueryClientProvider client={queryClient}>
       <ThemeProvider>
-        <AppContent />
+        <AppContent key={authRevision} />
       </ThemeProvider>
     </QueryClientProvider>
   );

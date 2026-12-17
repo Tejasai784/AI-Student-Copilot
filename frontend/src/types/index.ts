@@ -1,3 +1,21 @@
+export interface AuthUser {
+  id: number;
+  username: string;
+  email?: string;
+  full_name?: string;
+  role: string;
+  is_active: boolean;
+  created_at: string;
+}
+
+export interface AuthTokenResponse {
+  access_token: string;
+  token_type: string;
+  refresh_token?: string;
+  expires_in: number;
+  user?: AuthUser;
+}
+
 export interface StudentProfile {
   id?: number;
   name: string;
@@ -332,6 +350,30 @@ export interface SystemDiagnosticsData {
   upload_storage_bytes: number;
   upload_storage_mb: number;
   database_url_masked: string;
+  database_engine?: string;
+  vector_store_engine?: string;
+}
+
+export interface VoiceCapabilities {
+  cloud_stt_available: boolean;
+  preferred_cloud_stt: 'gemini' | 'openai' | 'none';
+  max_file_size_mb: number;
+  supported_formats: string[];
+  tts_strategy: string;
+  providers: {
+    gemini_audio: { available: boolean; model: string };
+    openai_whisper: { available: boolean; model: string };
+    browser_web_speech: { available: boolean; description?: string };
+  };
+}
+
+export interface VoiceTranscribeResponse {
+  transcript: string;
+  provider: string;
+  model: string;
+  mime_type: string;
+  language: string;
+  bytes_processed: number;
 }
 
 export interface ProviderTelemetry {
@@ -345,6 +387,7 @@ export interface ProviderTelemetry {
     configured: boolean;
     model: string;
     connection: string;
+    detail?: string;
   };
   active_provider: string;
 }

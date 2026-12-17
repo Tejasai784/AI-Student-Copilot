@@ -25,6 +25,7 @@ export const AgentsView: React.FC = () => {
   const [orchestratorQuery, setOrchestratorQuery] = useState('');
   const [runningOrchestration, setRunningOrchestration] = useState(false);
   const [orchestrationResult, setOrchestrationResult] = useState<any | null>(null);
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
   const loadRuns = async () => {
     try {
@@ -47,11 +48,12 @@ export const AgentsView: React.FC = () => {
 
   const handleInspectRun = async (id: number) => {
     try {
+      setErrorMsg(null);
       setLoadingDetails(true);
       const details = await api.getAgentRun(id);
       setSelectedRun(details);
     } catch (err: any) {
-      alert(`Could not load run: ${err.message}`);
+      setErrorMsg(`Could not load run: ${err.message}`);
     } finally {
       setLoadingDetails(false);
     }
@@ -62,6 +64,7 @@ export const AgentsView: React.FC = () => {
     if (!orchestratorQuery.trim()) return;
 
     try {
+      setErrorMsg(null);
       setRunningOrchestration(true);
       const res = await api.orchestrateQuery(orchestratorQuery.trim());
       setOrchestrationResult(res);
@@ -70,7 +73,7 @@ export const AgentsView: React.FC = () => {
         await handleInspectRun(res.agent_run_id);
       }
     } catch (err: any) {
-      alert(`Orchestration failed: ${err.message}`);
+      setErrorMsg(`Orchestration failed: ${err.message}`);
     } finally {
       setRunningOrchestration(false);
     }
@@ -122,14 +125,32 @@ export const AgentsView: React.FC = () => {
           </button>
         </form>
 
-        {orchestrationResult?.evaluation && (
-          <div className="p-3 rounded-xl bg-canvas border border-border text-xs flex items-center justify-between">
-            <span className="text-ink-muted font-medium">
-              Self-Evaluation Score: {(orchestrationResult.evaluation.overall_score * 100).toFixed(0)}%
-            </span>
-            <span className="text-good-leaf font-semibold">
-              Feedback: {orchestrationResult.evaluation.feedback}
-            </span>
+        {errorMsg && (
+          <div className="p-3 rounded-xl bg-weak-rose/10 border border-weak-rose/30 text-weak-rose text-xs flex items-center justify-between">
+            <span>{errorMsg}</span>
+            <button type="button" onClick={() => setErrorMsg(null)} className="font-semibold underline">
+              Dismiss
+            </button>
+          </div>
+        )}
+
+        {orchestrationResult && (
+          <div className="space-y-3">
+            {orchestrationResult.combined_summary && (
+              <div className="p-4 rounded-xl bg-canvas border border-border text-xs text-ink whitespace-pre-wrap leading-relaxed max-h-60 overflow-y-auto">
+                {orchestrationResult.combined_summary}
+              </div>
+            )}
+            {orchestrationResult.evaluation && (
+              <div className="p-3 rounded-xl bg-canvas border border-border text-xs flex flex-wrap items-center justify-between gap-2">
+                <span className="text-ink-muted font-medium">
+                  Self-Evaluation Score: {((orchestrationResult.evaluation.overall_score || 0) * 100).toFixed(0)}%
+                </span>
+                <span className="text-good-leaf font-semibold">
+                  Feedback: {orchestrationResult.evaluation.feedback}
+                </span>
+              </div>
+            )}
           </div>
         )}
       </div>

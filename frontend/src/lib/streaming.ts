@@ -1,3 +1,4 @@
+import { getApiBase, getAuthHeaders } from './api';
 import { CitationItem, AgentStepTrace } from '../types';
 
 export interface StreamCallbacks {
@@ -10,7 +11,7 @@ export interface StreamCallbacks {
   onError?: (err: Error) => void;
 }
 
-const API_BASE = ((import.meta as any).env?.VITE_API_URL || '').replace(/\/$/, '') + '/api/v1';
+const API_BASE = getApiBase();
 
 export function streamChat(
   params: {
@@ -26,9 +27,11 @@ export function streamChat(
     try {
       const response = await fetch(`${API_BASE}/chat/stream`, {
         method: 'POST',
+        credentials: 'include',
         headers: {
           'Content-Type': 'application/json',
           'Accept': 'text/event-stream',
+          ...getAuthHeaders(),
         },
         body: JSON.stringify({
           question: params.question,

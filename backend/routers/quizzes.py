@@ -28,6 +28,7 @@ def create_quiz(
     user: Optional[User] = Depends(get_optional_current_user)
 ):
     """Generates practice quiz or exam questions."""
+    user_id = user.id if user else 1
     attempt = start_exam(
         db=db,
         count=req.num_questions,
@@ -36,11 +37,10 @@ def create_quiz(
         unit_number=req.unit_number,
         topic_name=req.topic_name,
         time_limit_minutes=(req.time_limit_seconds // 60) if req.time_limit_seconds else None,
-        exam_kind=req.exam_kind
+        exam_kind=req.exam_kind,
+        user_id=user_id,
     )
-    if user and hasattr(attempt, "user_id"):
-        attempt.user_id = user.id
-        db.commit()
+    db.commit()
 
     return ApiResponse(
         success=True,
@@ -157,8 +157,10 @@ def get_quiz_history(
     db: Session = Depends(get_db_session),
     user: Optional[User] = Depends(get_optional_current_user)
 ):
-    """Lists past quiz attempts."""
-    query = db.query(ExamAttempt)
+    """Lists past quiz attempts for the active student."""
+    from database.academic_crud import _scope_user
+    user_id = user.id if user else 1
+    query = _scope_user(db.query(ExamAttempt), ExamAttempt.user_id, user_id)
     if subject_id:
         query = query.filter(ExamAttempt.subject_id == subject_id)
     attempts = query.order_by(ExamAttempt.created_at.desc()).limit(50).all()

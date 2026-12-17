@@ -51,6 +51,7 @@ def start_exam(
     exam_kind: str = "practice",
     long_marks: float = 5.0,
     title: Optional[str] = None,
+    user_id: Optional[int] = None,
 ) -> ExamAttempt:
     count = validate_positive_int(count, "Number of questions", 1, 20)
     difficulty = validate_difficulty(difficulty)
@@ -84,6 +85,7 @@ def start_exam(
         time_limit_seconds=limit,
         exam_kind=exam_kind,
         grounded=bool(generated.get("grounded")),
+        user_id=user_id,
     )
 
 
@@ -113,15 +115,17 @@ def submit_exam(db: Session, attempt_id: int, expired: bool = False) -> ExamAtte
     total = 0.0
     max_score = 0.0
     questions: List[ExamQuestion] = sorted(attempt.questions, key=lambda q: q.order_index)
+    # Run LLM/heuristic evaluation first before mutating rows so SQLite locks stay minimal
+    evaluated_pairs: List[tuple[ExamQuestion, str, Dict[str, Any]]] = []
     for question in questions:
         max_score += float(question.max_marks)
-        user_ans = ""
         row = answers.get(question.id)
-        if row:
-            user_ans = row.user_answer or ""
-        else:
-            row = upsert_exam_answer(db, attempt.id, question.id, "")
+        user_ans = (row.user_answer or "") if row else ""
         result = evaluate_question(question, user_ans)
+        evaluated_pairs.append((question, user_ans, result))
+
+    for question, user_ans, result in evaluated_pairs:
+        row = answers.get(question.id) or upsert_exam_answer(db, attempt.id, question.id, user_ans)
         save_evaluation(
             db,
             row,

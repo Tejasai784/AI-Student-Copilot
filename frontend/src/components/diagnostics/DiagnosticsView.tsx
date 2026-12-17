@@ -150,7 +150,7 @@ export const DiagnosticsView: React.FC = () => {
               <div className="space-y-2 bg-canvas p-4 rounded-xl border border-border">
                 <div className="flex items-center justify-between">
                   <span className="text-ink-muted">Database Engine:</span>
-                  <span className="text-ink font-bold">SQLite 3 (WAL mode)</span>
+                  <span className="text-ink font-bold">{stats.database_engine || 'SQLite 3 (WAL mode)'}</span>
                 </div>
                 <div className="flex items-center justify-between">
                   <span className="text-ink-muted">Database Path (Masked):</span>
@@ -158,7 +158,7 @@ export const DiagnosticsView: React.FC = () => {
                 </div>
                 <div className="flex items-center justify-between">
                   <span className="text-ink-muted">Vector Store Engine:</span>
-                  <span className="text-ink font-bold">In-Memory / Persistent Cosine Index</span>
+                  <span className="text-ink font-bold">{stats.vector_store_engine || 'Hybrid Dense Cosine + BM25 Index'}</span>
                 </div>
                 <div className="flex items-center justify-between">
                   <span className="text-ink-muted">Total DB Chunks Count:</span>

@@ -1,6 +1,6 @@
 from typing import Optional, List, Dict, Any
 from sqlalchemy.orm import Session
-from sqlalchemy import func
+from sqlalchemy import func, or_
 from database.models import (
     StudentProfile, Subject, SyllabusTopic, Document, DocumentChunk,
     User, Conversation, Message, Goal, Task, AgentRun, ToolCall,
@@ -12,9 +12,19 @@ from backend.logging_config import logger
 # Student Profile CRUD
 # ============================================================================
 
-def get_student_profile(db: Session) -> Optional[StudentProfile]:
-    """Retrieves the active student profile (first entry in single-user mode)."""
-    return db.query(StudentProfile).first()
+def _scope_user(query, column, user_id: Optional[int]):
+    """Applies strict per-student scoping when user_id is provided (allowing legacy NULL rows for user 1)."""
+    if user_id is None:
+        return query
+    if user_id == 1:
+        return query.filter(or_(column == 1, column.is_(None)))
+    return query.filter(column == user_id)
+
+
+def get_student_profile(db: Session, user_id: Optional[int] = None) -> Optional[StudentProfile]:
+    """Retrieves the student profile scoped to user_id when provided."""
+    q = _scope_user(db.query(StudentProfile), StudentProfile.user_id, user_id)
+    return q.order_by(StudentProfile.id.asc()).first()
 
 def create_or_update_student_profile(
     db: Session,
@@ -22,19 +32,23 @@ def create_or_update_student_profile(
     course: str,
     branch: str,
     year: str,
-    semester: str
+    semester: str,
+    user_id: Optional[int] = None,
 ) -> StudentProfile:
-    """Creates or updates the single student profile."""
-    profile = get_student_profile(db)
+    """Creates or updates the student's academic profile."""
+    profile = get_student_profile(db, user_id=user_id)
     if profile:
         profile.name = name.strip()
         profile.course = course.strip()
         profile.branch = branch.strip()
         profile.year = year.strip()
         profile.semester = semester.strip()
+        if user_id is not None and profile.user_id is None:
+            profile.user_id = user_id
         logger.info(f"Updated student profile: {profile.name}")
     else:
         profile = StudentProfile(
+            user_id=user_id,
             name=name.strip(),
             course=course.strip(),
             branch=branch.strip(),
@@ -51,27 +65,31 @@ def create_or_update_student_profile(
 # Subject CRUD
 # ============================================================================
 
-def get_subjects(db: Session) -> List[Subject]:
-    """Returns all registered subjects ordered by name."""
-    return db.query(Subject).order_by(Subject.name.asc()).all()
+def get_subjects(db: Session, user_id: Optional[int] = None) -> List[Subject]:
+    """Returns registered subjects ordered by name (optionally scoped by user_id)."""
+    q = _scope_user(db.query(Subject), Subject.user_id, user_id)
+    return q.order_by(Subject.name.asc()).all()
 
 def get_subject_by_id(db: Session, subject_id: int) -> Optional[Subject]:
     """Finds a subject by its primary key."""
     return db.query(Subject).filter(Subject.id == subject_id).first()
 
-def get_subject_by_code(db: Session, code: str) -> Optional[Subject]:
+def get_subject_by_code(db: Session, code: str, user_id: Optional[int] = None) -> Optional[Subject]:
     """Finds a subject by code (case-insensitive)."""
-    return db.query(Subject).filter(func.lower(Subject.code) == code.strip().lower()).first()
+    q = _scope_user(db.query(Subject), Subject.user_id, user_id)
+    return q.filter(func.lower(Subject.code) == code.strip().lower()).first()
 
 def create_subject(
     db: Session,
     name: str,
     code: str,
     semester: str,
-    description: Optional[str] = None
+    description: Optional[str] = None,
+    user_id: Optional[int] = None,
 ) -> Subject:
     """Creates a new subject."""
     subject = Subject(
+        user_id=user_id,
         name=name.strip(),
         code=code.strip().upper(),
         semester=semester.strip(),
@@ -208,9 +226,13 @@ def create_document(
     logger.info(f"Created Document record: {doc.filename} (ID: {doc.id}) for Subject {subject_id}")
     return doc
 
-def get_documents(db: Session, subject_id: Optional[int] = None) -> List[Document]:
-    """Returns documents, optionally filtered by subject, ordered by creation date."""
-    query = db.query(Document)
+def get_documents(
+    db: Session,
+    subject_id: Optional[int] = None,
+    user_id: Optional[int] = None,
+) -> List[Document]:
+    """Returns documents, optionally filtered by subject and user, ordered by creation date."""
+    query = _scope_user(db.query(Document), Document.user_id, user_id)
     if subject_id:
         query = query.filter(Document.subject_id == subject_id)
     return query.order_by(Document.created_at.desc()).all()
@@ -246,8 +268,6 @@ def delete_document_record(db: Session, document_id: int) -> bool:
     doc = get_document_by_id(db, document_id)
     if not doc:
         return False
-    # Explicitly remove child chunks to ensure deletion across all SQLite and PostgreSQL configurations
-    db.query(DocumentChunk).filter(DocumentChunk.document_id == document_id).delete()
     db.delete(doc)
     db.flush()
     logger.info(f"Deleted Document ID {document_id}")
@@ -269,7 +289,8 @@ def bulk_add_document_chunks(db: Session, chunks_data: List[Dict[str, Any]]) -> 
             page_number=item["page_number"],
             content=item["content"],
             char_count=item.get("char_count", len(item["content"])),
-            vector_id=item["vector_id"]
+            vector_id=item["vector_id"],
+            embedding_json=item.get("embedding_json")
         )
         db.add(chunk)
         created.append(chunk)
@@ -287,41 +308,89 @@ def get_document_chunks(db: Session, document_id: int) -> List[DocumentChunk]:
 # Dashboard Summary
 # ============================================================================
 
-def get_dashboard_summary(db: Session) -> Dict[str, Any]:
-    """Calculates summary statistics for the dashboard."""
-    profile = get_student_profile(db)
-    subjects = get_subjects(db)
+def get_dashboard_summary(db: Session, user_id: Optional[int] = None) -> Dict[str, Any]:
+    """Calculates summary statistics for the dashboard scoped by user_id when provided."""
+    profile = get_student_profile(db, user_id=user_id)
+    subjects = get_subjects(db, user_id=user_id)
     total_subjects = len(subjects)
-    
-    total_topics = db.query(func.count(SyllabusTopic.id)).scalar() or 0
-    completed_topics = db.query(func.count(SyllabusTopic.id)).filter(
-        SyllabusTopic.is_completed.is_(True)
-    ).scalar() or 0
+    subject_ids = [s.id for s in subjects]
+
+    if user_id is not None:
+        if subject_ids:
+            total_topics = (
+                db.query(func.count(SyllabusTopic.id))
+                .filter(SyllabusTopic.subject_id.in_(subject_ids))
+                .scalar()
+                or 0
+            )
+            completed_topics = (
+                db.query(func.count(SyllabusTopic.id))
+                .filter(
+                    SyllabusTopic.subject_id.in_(subject_ids),
+                    SyllabusTopic.is_completed.is_(True),
+                )
+                .scalar()
+                or 0
+            )
+        else:
+            total_topics = 0
+            completed_topics = 0
+    else:
+        total_topics = db.query(func.count(SyllabusTopic.id)).scalar() or 0
+        completed_topics = db.query(func.count(SyllabusTopic.id)).filter(
+            SyllabusTopic.is_completed.is_(True)
+        ).scalar() or 0
 
     progress_percentage = (
         round((completed_topics / total_topics) * 100, 1) if total_topics > 0 else 0.0
     )
 
-    total_materials = db.query(func.count(Document.id)).filter(
+    doc_q = _scope_user(db.query(func.count(Document.id)), Document.user_id, user_id)
+    total_materials = doc_q.filter(
         Document.status.in_(["COMPLETED", "READY", "Ready", "Completed"])
     ).scalar() or 0
 
-    from database.models import ExamAttempt, UpcomingExam, StudyTask
+    from database.models import ExamAttempt, UpcomingExam, StudyTask, StudyPlan
     from datetime import date as date_cls
 
-    submitted = db.query(ExamAttempt).filter(ExamAttempt.status.in_(["SUBMITTED", "EXPIRED"])).all()
+    att_q = _scope_user(db.query(ExamAttempt), ExamAttempt.user_id, user_id)
+    submitted = att_q.filter(ExamAttempt.status.in_(["SUBMITTED", "EXPIRED"])).all()
     quiz_accuracy = 0.0
     if submitted:
         quiz_accuracy = round(sum(a.accuracy for a in submitted) / len(submitted), 1)
 
-    upcoming = db.query(func.count(UpcomingExam.id)).filter(
-        UpcomingExam.exam_date >= date_cls.today()
-    ).scalar() or 0
+    if user_id is not None:
+        upcoming = (
+            db.query(func.count(UpcomingExam.id))
+            .filter(
+                UpcomingExam.exam_date >= date_cls.today(),
+                UpcomingExam.subject_id.in_(subject_ids),
+            )
+            .scalar()
+            or 0
+        ) if subject_ids else 0
+        today_tasks = (
+            _scope_user(
+                db.query(func.count(StudyTask.id)).join(StudyPlan, StudyTask.plan_id == StudyPlan.id),
+                StudyPlan.user_id,
+                user_id,
+            )
+            .filter(
+                StudyTask.scheduled_date == date_cls.today(),
+                StudyTask.status == "PENDING",
+            )
+            .scalar()
+            or 0
+        )
+    else:
+        upcoming = db.query(func.count(UpcomingExam.id)).filter(
+            UpcomingExam.exam_date >= date_cls.today()
+        ).scalar() or 0
 
-    today_tasks = db.query(func.count(StudyTask.id)).filter(
-        StudyTask.scheduled_date == date_cls.today(),
-        StudyTask.status == "PENDING",
-    ).scalar() or 0
+        today_tasks = db.query(func.count(StudyTask.id)).filter(
+            StudyTask.scheduled_date == date_cls.today(),
+            StudyTask.status == "PENDING",
+        ).scalar() or 0
 
     return {
         "student_name": profile.name if profile else None,

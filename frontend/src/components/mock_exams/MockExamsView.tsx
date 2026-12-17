@@ -28,6 +28,7 @@ export const MockExamsView: React.FC = () => {
   const [timeLeftSeconds, setTimeLeftSeconds] = useState<number>(0);
   const [submitting, setSubmitting] = useState(false);
   const [examResult, setExamResult] = useState<QuizAttempt | null>(null);
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
   const timerRef = useRef<any>(null);
 
@@ -60,6 +61,7 @@ export const MockExamsView: React.FC = () => {
   const handleStartExam = async (e: React.FormEvent) => {
     e.preventDefault();
     try {
+      setErrorMsg(null);
       setLoading(true);
       const attempt = await api.generateQuiz({
         subject_id: selectedSubjectId,
@@ -75,7 +77,7 @@ export const MockExamsView: React.FC = () => {
       setUserAnswers({});
       setExamResult(null);
     } catch (err: any) {
-      alert(`Failed to launch mock exam: ${err.message}`);
+      setErrorMsg(`Failed to launch mock exam: ${err.message}`);
     } finally {
       setLoading(false);
     }
@@ -130,6 +132,15 @@ export const MockExamsView: React.FC = () => {
         </div>
       </div>
 
+      {errorMsg && (
+        <div className="p-4 rounded-xl bg-weak-rose/10 border border-weak-rose/30 text-weak-rose text-xs flex items-center justify-between gap-3">
+          <span>{errorMsg}</span>
+          <button type="button" onClick={() => setErrorMsg(null)} className="font-semibold underline">
+            Dismiss
+          </button>
+        </div>
+      )}
+
       {!activeExam && !examResult && (
         <div className="max-w-2xl mx-auto bg-surface border border-border rounded-2xl p-6 md:p-8 shadow-sm space-y-6">
           <div className="flex items-center gap-3 border-b border-border pb-4">
@@ -144,12 +155,13 @@ export const MockExamsView: React.FC = () => {
 
           <form onSubmit={handleStartExam} className="space-y-5 text-xs">
             <div>
-              <label className="block font-medium text-ink mb-1.5">Subject *</label>
+              <label className="block font-medium text-ink mb-1.5">Subject</label>
               <select
                 value={selectedSubjectId ?? ''}
                 onChange={(e) => setSelectedSubjectId(e.target.value ? Number(e.target.value) : undefined)}
                 className="w-full rounded-xl border border-border bg-canvas px-3 py-2.5 text-xs text-ink focus:outline-none focus:border-focus"
               >
+                <option value="">General / All Topics</option>
                 {subjects.map((s) => (
                   <option key={s.id} value={s.id}>
                     {s.name} ({s.code})
@@ -258,7 +270,12 @@ export const MockExamsView: React.FC = () => {
               {(() => {
                 const q = activeExam.questions[currentQIndex];
                 const currentAns = userAnswers[q.id] || '';
-                const opts = q.options || [];
+                const opts =
+                  q.options && q.options.length > 0
+                    ? q.options
+                    : (q.question_type || '').toUpperCase() === 'TRUE_FALSE'
+                    ? ['True', 'False']
+                    : [];
 
                 return (
                   <>

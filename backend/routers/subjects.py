@@ -30,8 +30,9 @@ def list_subjects(
     db: Session = Depends(get_db_session),
     user: Optional[User] = Depends(get_optional_current_user)
 ):
-    """Retrieves all registered academic subjects."""
-    subs = get_subjects(db)
+    """Retrieves registered academic subjects for the active student."""
+    user_id = user.id if user else 1
+    subs = get_subjects(db, user_id=user_id)
     result = []
     for s in subs:
         total_topics = len(s.topics)
@@ -59,16 +60,17 @@ def create_new_subject(
     user: Optional[User] = Depends(get_optional_current_user)
 ):
     """Registers a new course subject."""
+    user_id = user.id if user else 1
     sub = create_subject(
         db=db,
         name=req.name,
         code=req.code,
         semester=req.semester,
-        description=req.description
+        description=req.description,
+        user_id=user_id,
     )
-    if user and hasattr(sub, "user_id"):
-        sub.user_id = user.id
-        db.commit()
+    db.commit()
+    db.refresh(sub)
 
     return ApiResponse(
         success=True,
@@ -83,6 +85,82 @@ def create_new_subject(
             progress_percentage=0.0
         ),
         message="Subject created successfully."
+    )
+
+
+@router.post("/seed-defaults", response_model=ApiResponse[List[SubjectResponse]])
+def seed_default_subjects(
+    db: Session = Depends(get_db_session),
+    user: Optional[User] = Depends(get_optional_current_user),
+):
+    """Idempotently seeds starter academic subjects and syllabus topics for onboarding."""
+    starters = [
+        {
+            "name": "Python Programming",
+            "code": "CS302",
+            "semester": "Semester 3",
+            "description": "Core Python syntax, functions, OOP, recursion, and standard library.",
+            "topics": [
+                (1, "Python Basics, Variables & Control Flow"),
+                (2, "Functions, Recursion & Higher-Order Functions"),
+                (3, "Data Structures: Lists, Tuples, Sets & Dictionaries"),
+                (4, "Object-Oriented Programming & Exception Handling"),
+            ],
+        },
+        {
+            "name": "Data Structures & Algorithms",
+            "code": "CS303",
+            "semester": "Semester 3",
+            "description": "Asymptotic complexity, linked lists, trees, graphs, and sorting.",
+            "topics": [
+                (1, "Time & Space Complexity Analysis (Big-O)"),
+                (2, "Stacks, Queues & Linked Lists"),
+                (3, "Trees, BST & Graph Traversals (BFS/DFS)"),
+                (4, "Dynamic Programming & Greedy Algorithms"),
+            ],
+        },
+        {
+            "name": "Database Management Systems",
+            "code": "CS304",
+            "semester": "Semester 4",
+            "description": "Relational algebra, SQL queries, normalization, transactions & ACID.",
+            "topics": [
+                (1, "ER Modeling & Relational Schema Design"),
+                (2, "SQL Joins, Aggregations & Subqueries"),
+                (3, "Normalization (1NF, 2NF, 3NF, BCNF)"),
+                (4, "Transactions, ACID Properties & Concurrency Control"),
+            ],
+        },
+    ]
+
+    user_id = user.id if user else 1
+    existing_codes = {s.code.upper() for s in get_subjects(db, user_id=user_id) if s.code}
+    created_count = 0
+    for item in starters:
+        if item["code"].upper() in existing_codes:
+            continue
+        sub = create_subject(
+            db=db,
+            name=item["name"],
+            code=item["code"],
+            semester=item["semester"],
+            description=item["description"],
+            user_id=user_id,
+        )
+        db.flush()
+        for unit_num, topic_title in item["topics"]:
+            add_topic(db=db, subject_id=sub.id, unit_number=unit_num, topic_name=topic_title)
+        created_count += 1
+
+    db.commit()
+    return ApiResponse(
+        success=True,
+        data=list_subjects(db=db, user=user).data,
+        message=(
+            f"Seeded {created_count} starter course(s) with syllabus topics."
+            if created_count > 0
+            else "Starter courses already exist."
+        ),
     )
 
 

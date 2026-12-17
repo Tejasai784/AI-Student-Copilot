@@ -35,23 +35,52 @@ def _split_multi(value: Any) -> List[str]:
     return [_norm(p) for p in re.split(r"[,\n;]+", text) if p.strip()]
 
 
+def _coerce_str(value: Any, default: str = "") -> str:
+    if value is None:
+        return default
+    if isinstance(value, str):
+        return value
+    if isinstance(value, (list, tuple)):
+        items = [str(v).strip() for v in value if str(v).strip()]
+        return " ".join(items) if len(items) <= 1 else "\n".join(f"- {it}" for it in items)
+    if isinstance(value, dict):
+        return json.dumps(value, ensure_ascii=False)
+    return str(value)
+
+
+def _coerce_str_list(value: Any) -> List[str]:
+    if not value:
+        return []
+    if isinstance(value, list):
+        return [str(v).strip() for v in value if str(v).strip()]
+    if isinstance(value, str):
+        return [p.strip() for p in re.split(r"[,\n;]+", value) if p.strip()]
+    return [str(value).strip()]
+
+
+def _resolve_option_text(val: str, options: Optional[List[str]]) -> str:
+    n = _norm(val)
+    if not n or not options:
+        return n
+    # Handle "A", "B", "Option A", "A)"
+    letter_match = re.match(r"^(?:option\s*)?([a-d])(?:[.):\s]|$)", n)
+    if letter_match:
+        idx = ord(letter_match.group(1)) - ord("a")
+        if 0 <= idx < len(options):
+            return _norm(options[idx])
+    return n
+
+
 def _mcq_match(user: str, correct: str, options: Optional[List[str]]) -> bool:
     u, c = _norm(user), _norm(correct)
     if not u:
         return False
     if u == c:
         return True
-    # Option letter: A / B / C
-    if len(u) == 1 and u.isalpha() and options:
-        idx = ord(u) - ord("a")
-        if 0 <= idx < len(options) and _norm(options[idx]) == c:
-            return True
-        if 0 <= idx < len(options) and _norm(user) == _norm(options[idx][:1]):
-            return _norm(options[idx]) == c
-    if options:
-        for opt in options:
-            if u == _norm(opt) and _norm(opt) == c:
-                return True
+    u_resolved = _resolve_option_text(user, options)
+    c_resolved = _resolve_option_text(correct, options)
+    if u_resolved and c_resolved and u_resolved == c_resolved:
+        return True
     return False
 
 
@@ -198,13 +227,15 @@ def _llm_subjective(question: Any, user_answer: str) -> Dict[str, Any]:
         "max_marks": max_marks,
         "is_correct": score >= 0.7 * max_marks,
         "grading_mode": "AI_SUBJECTIVE",
-        "explanation": data.get("explanation")
-        or "AI-assisted subjective evaluation. Treat the mark as guidance, not official grading.",
-        "model_answer": data.get("model_answer") or (question.correct_answer or ""),
-        "key_concepts": data.get("key_concepts") or [],
-        "missing_concepts": data.get("missing_concepts") or [],
-        "incorrect_concepts": data.get("incorrect_concepts") or [],
-        "improvement_suggestions": data.get("improvement_suggestions") or "",
+        "explanation": _coerce_str(
+            data.get("explanation"),
+            "AI-assisted subjective evaluation. Treat the mark as guidance, not official grading.",
+        ),
+        "model_answer": _coerce_str(data.get("model_answer"), question.correct_answer or ""),
+        "key_concepts": _coerce_str_list(data.get("key_concepts")),
+        "missing_concepts": _coerce_str_list(data.get("missing_concepts")),
+        "incorrect_concepts": _coerce_str_list(data.get("incorrect_concepts")),
+        "improvement_suggestions": _coerce_str(data.get("improvement_suggestions"), ""),
     }
 
 

@@ -8,6 +8,7 @@ Orchestrates:
   4. TutorResponse assembly with honest source attribution
 """
 from dataclasses import dataclass, field
+import re
 from typing import List, Dict, Any, Optional
 
 from backend.config import settings
@@ -52,6 +53,81 @@ ANSWER_MODES: Dict[str, str] = {
 }
 
 DEFAULT_ANSWER_MODE = "Simple explanation"
+
+_GREETING_RE = re.compile(
+    r"^\s*(hi+|hello+|hey+|hlo+|yo|hola|namaste|good\s+(morning|afternoon|evening|night)|"
+    r"how\s+are\s+you(\s+doing)?|who\s+are\s+you|what\s+can\s+you\s+do|help|thanks?|thank\s+you|ok|okay)\b[!.?,\s]*$",
+    re.IGNORECASE,
+)
+
+_RELEVANCE_STOPWORDS = {
+    "what", "when", "where", "which", "who", "whom", "whose", "why", "how",
+    "explain", "define", "describe", "tell", "give", "show", "write", "about",
+    "briefly", "simply", "detail", "details", "example", "examples", "please",
+    "could", "would", "should", "with", "from", "into", "this", "that", "these",
+    "those", "there", "their", "have", "been", "does", "doing", "using", "used",
+    "make", "concept", "topic", "subject", "notes", "question", "answer", "mark",
+    "marks", "sentences", "sentence", "words",
+}
+
+
+def is_conversational_message(query: str) -> bool:
+    """Returns True for greetings, thanks, and short meta-conversational prompts."""
+    clean = (query or "").strip()
+    if not clean:
+        return True
+    if _GREETING_RE.match(clean):
+        return True
+    words = re.findall(r"[a-zA-Z0-9]+", clean.lower())
+    greet_tokens = {"hi", "hello", "hey", "hlo", "bro", "sir", "buddy", "copilot", "tutor", "ai", "thanks", "thank", "you", "ok", "okay"}
+    if 1 <= len(words) <= 3 and all(w in greet_tokens for w in words):
+        return True
+    return False
+
+
+def filter_relevant_chunks(
+    query: str,
+    chunks: List[Dict[str, Any]],
+    strong_dense_threshold: float = 0.58,
+    hybrid_min_score: float = 0.22,
+) -> List[Dict[str, Any]]:
+    """
+    Filters retrieved RAG chunks so irrelevant study documents are not attached to
+    greetings, general-knowledge questions, or off-topic queries.
+    """
+    if not chunks or is_conversational_message(query):
+        return []
+
+    raw_tokens = re.findall(r"[a-z0-9_+#.-]+", (query or "").lower())
+    distinct_tokens = [
+        t for t in raw_tokens
+        if len(t) >= 3 and t not in _RELEVANCE_STOPWORDS
+    ]
+
+    kept: List[Dict[str, Any]] = []
+    for ch in chunks:
+        score = float(ch.get("score", 0.0) or 0.0)
+        if score >= strong_dense_threshold:
+            kept.append(ch)
+            continue
+
+        if score < hybrid_min_score and len(distinct_tokens) > 0:
+            continue
+
+        haystack = " ".join(
+            str(x)
+            for x in (
+                ch.get("content") or "",
+                ch.get("topic_name") or "",
+                ch.get("document_name") or ch.get("filename") or "",
+            )
+            if x
+        ).lower()
+
+        if distinct_tokens and any(tok in haystack for tok in distinct_tokens):
+            kept.append(ch)
+
+    return kept
 
 
 # ---------------------------------------------------------------------------
@@ -127,38 +203,81 @@ _BASE_SYSTEM = (
     "If you cite material, only cite what is explicitly provided in the context below."
 )
 
-def _build_grounded_prompt(query: str, context_block: str, mode_instruction: str) -> tuple[str, str]:
+def _build_grounded_prompt(
+    query: str,
+    context_block: str,
+    mode_instruction: str,
+    syllabus_context: Optional[str] = None,
+) -> tuple[str, str]:
     """Builds a material-grounded prompt pair (system, user)."""
     system = (
         f"{_BASE_SYSTEM}\n\n"
         f"Answer style: {mode_instruction}\n\n"
         "IMPORTANT RULES:\n"
-        "1. Base your answer primarily on the STUDY MATERIAL provided below.\n"
-        "2. If the material covers the topic only partially, say so and supplement carefully.\n"
-        "3. Do NOT fabricate citations or page numbers not present in the context.\n"
-        "4. Structure your answer clearly."
+        "1. Think carefully about what the student is asking: syllabus guidance, document details, or general concepts.\n"
+        "2. Base your answer primarily on the STUDY MATERIAL provided below whenever it is relevant.\n"
+        "3. If the retrieved snippets only partially cover the question or belong to a different topic, state that clearly and provide an accurate general academic explanation instead of refusing.\n"
+        "4. Do NOT fabricate citations or page numbers not present in the context.\n"
+        "5. Structure your answer clearly."
+    )
+    syllabus_part = (
+        f"STUDENT COURSES & SYLLABUS CONTEXT:\n{syllabus_context}\n\n"
+        if syllabus_context
+        else ""
     )
     user = (
+        f"{syllabus_part}"
         f"STUDY MATERIAL (retrieved from student's uploaded documents):\n"
         f"{'='*60}\n"
         f"{context_block}\n"
         f"{'='*60}\n\n"
         f"STUDENT QUESTION: {query}\n\n"
-        f"Please answer the question based on the study material above."
+        f"Think through the student's question carefully and answer clearly."
     )
     return system, user
 
 
-def _build_general_prompt(query: str, mode_instruction: str) -> tuple[str, str]:
-    """Builds a general-knowledge prompt (no retrieved material)."""
+def _build_general_prompt(
+    query: str,
+    mode_instruction: str,
+    syllabus_context: Optional[str] = None,
+) -> tuple[str, str]:
+    """Builds a general-knowledge / syllabus-aware prompt (no matching uploaded chunk)."""
     system = (
         f"{_BASE_SYSTEM}\n\n"
         f"Answer style: {mode_instruction}\n\n"
-        "IMPORTANT: No relevant study material was found for this question. "
-        "Answer from your general academic knowledge. "
-        "Make it clear that this is a general explanation, not from the student's uploaded material."
+        "IMPORTANT RULES:\n"
+        "1. Think carefully about the student's question.\n"
+        "2. If they are asking about their courses, units, or syllabus, use the STUDENT COURSES & SYLLABUS CONTEXT below accurately.\n"
+        "3. Otherwise, answer directly and helpfully from your general academic knowledge.\n"
+        "4. Do not invent uploaded document filenames or page numbers."
     )
-    user = f"STUDENT QUESTION: {query}"
+    syllabus_part = (
+        f"STUDENT COURSES & SYLLABUS CONTEXT:\n{syllabus_context}\n\n"
+        if syllabus_context
+        else ""
+    )
+    user = f"{syllabus_part}STUDENT QUESTION: {query}"
+    return system, user
+
+
+def _build_conversational_prompt(
+    query: str,
+    mode_instruction: str,
+    syllabus_context: Optional[str] = None,
+) -> tuple[str, str]:
+    """Builds a warm, intelligent conversational prompt for greetings and check-ins."""
+    system = (
+        "You are an intelligent, encouraging AI Academic Tutor in the Student Copilot workspace.\n"
+        "When the student greets you (like 'Hi' or 'Hello') or sends casual chat, respond warmly and concisely, "
+        "optionally offering concrete help with their registered courses or syllabus topics shown below without dumping raw study notes."
+    )
+    syllabus_part = (
+        f"STUDENT WORKSPACE CONTEXT:\n{syllabus_context}\n\n"
+        if syllabus_context
+        else ""
+    )
+    user = f"{syllabus_part}STUDENT MESSAGE: {query}"
     return system, user
 
 
@@ -181,12 +300,13 @@ def _build_sources(chunks: List[Dict[str, Any]], db_docs: Optional[Dict[int, Any
             continue
         seen_ids.add(uid)
 
-        filename = "Unknown document"
+        filename = chunk.get("filename") or chunk.get("document_name") or "Study Material"
         if db_docs and doc_id in db_docs:
             filename = db_docs[doc_id].filename
 
         sources.append({
             "document_id": doc_id,
+            "document_name": filename,
             "filename": filename,
             "page_number": chunk.get("page_number", "?"),
             "subject_id": chunk.get("subject_id"),
@@ -211,6 +331,9 @@ def get_tutor_response(
     top_k: int = settings.RAG_TOP_K,
     db_docs: Optional[Dict[int, Any]] = None,
     user_id: Optional[int] = None,
+    conversation_history: Optional[str] = None,
+    db: Optional[Any] = None,
+    syllabus_context: Optional[str] = None,
 ) -> TutorResponse:
     """
     Main entry point: retrieves relevant chunks then calls the LLM to generate an answer.
@@ -239,46 +362,60 @@ def get_tutor_response(
     # Reload environment to catch any recent changes to .env or environment variables
     settings.reload()
 
-    # 1. Retrieve relevant chunks (user-scoped)
-    retrieval: RetrievalResult = retrieve_chunks(
-        query=query,
-        top_k=top_k,
-        subject_id=subject_id,
-        unit_number=unit_number,
-        user_id=user_id,
-    )
+    is_greeting = is_conversational_message(query)
 
-    has_material = len(retrieval.chunks) > 0
-    top_score = retrieval.chunks[0].get("score", 0.0) if has_material else 0.0
+    # 1. Retrieve relevant chunks (skip RAG for conversational greetings)
+    if is_greeting:
+        relevant_chunks: List[Dict[str, Any]] = []
+    else:
+        retrieval: RetrievalResult = retrieve_chunks(
+            query=query,
+            top_k=top_k,
+            subject_id=subject_id,
+            unit_number=unit_number,
+            user_id=user_id,
+            db=db,
+        )
+        relevant_chunks = filter_relevant_chunks(query, retrieval.chunks)
+
+    has_material = len(relevant_chunks) > 0
+    top_score = relevant_chunks[0].get("score", 0.0) if has_material else 0.0
 
     # 2. Check if LLM is available via unified provider factory
     settings.reload()
     provider = get_ai_provider()
     has_llm = not isinstance(provider, OfflineMockProvider) and provider.is_available()
 
-    # --- No material at all (vector store empty for this subject/filter) ---
+    # --- No material matched (greeting, syllabus overview, general concept, or empty library) ---
     if not has_material:
         if not has_llm:
+            offline = OfflineMockProvider()
+            _, user_p = (
+                _build_conversational_prompt(query, mode_instruction, syllabus_context=syllabus_context)
+                if is_greeting
+                else _build_general_prompt(query, mode_instruction, syllabus_context=syllabus_context)
+            )
             return TutorResponse(
-                answer=(
-                    "No study material has been indexed for this query, "
-                    "and no AI service is configured.\n\n"
-                    "Please upload study materials and add `GEMINI_API_KEY` (or `GOOGLE_API_KEY`) to your `.env` file to enable AI-generated answers."
-                ),
-                source_mode="no_material",
+                answer=offline.generate_text(user_p),
+                source_mode="general" if is_greeting else "no_material",
                 sources=[],
                 model_used="offline",
                 query=query,
                 answer_mode=answer_mode,
             )
 
-        # General AI explanation — no fabricated citations
-        system, user = _build_general_prompt(query, mode_instruction)
+        system, user = (
+            _build_conversational_prompt(query, mode_instruction, syllabus_context=syllabus_context)
+            if is_greeting
+            else _build_general_prompt(query, mode_instruction, syllabus_context=syllabus_context)
+        )
+        if conversation_history:
+            user = f"RECENT CONVERSATION HISTORY:\n{conversation_history}\n\n{user}"
         try:
             answer_text, model_label = _call_llm(user, system)
             return TutorResponse(
                 answer=answer_text,
-                source_mode="no_material",
+                source_mode="general" if is_greeting else "no_material",
                 sources=[],
                 model_used=model_label,
                 retrieval_score=0.0,
@@ -288,7 +425,7 @@ def get_tutor_response(
         except RuntimeError as e:
             return TutorResponse(
                 answer=f"Could not generate an answer: {e}",
-                source_mode="no_material",
+                source_mode="general" if is_greeting else "no_material",
                 sources=[],
                 model_used="error",
                 error=str(e),
@@ -297,8 +434,8 @@ def get_tutor_response(
             )
 
     # --- Material found ---
-    context_block = build_context_block(retrieval.chunks)
-    sources = _build_sources(retrieval.chunks, db_docs)
+    context_block = build_context_block(relevant_chunks)
+    sources = _build_sources(relevant_chunks, db_docs)
 
     if not has_llm:
         # Offline mode: return context as the "answer" with a clear disclaimer
@@ -307,7 +444,7 @@ def get_tutor_response(
             "Add `GEMINI_API_KEY` (or `GOOGLE_API_KEY`) to your `.env` file to enable AI-generated answers.\n\n"
             "---\n\n"
         )
-        for i, chunk in enumerate(retrieval.chunks, 1):
+        for i, chunk in enumerate(relevant_chunks, 1):
             page = chunk.get("page_number", "?")
             content = chunk.get("content", "").strip()
             offline_answer += f"**Source {i} (Page {page}):**\n{content}\n\n"
@@ -322,7 +459,14 @@ def get_tutor_response(
         )
 
     # LLM call with grounded context
-    system, user = _build_grounded_prompt(query, context_block, mode_instruction)
+    system, user = _build_grounded_prompt(
+        query,
+        context_block,
+        mode_instruction,
+        syllabus_context=syllabus_context,
+    )
+    if conversation_history:
+        user = f"RECENT CONVERSATION HISTORY:\n{conversation_history}\n\n{user}"
     try:
         answer_text, model_label = _call_llm(user, system)
         return TutorResponse(
@@ -342,7 +486,7 @@ def get_tutor_response(
             "Here is the relevant material retrieved from your study documents:\n\n"
             "---\n\n"
         )
-        for i, chunk in enumerate(retrieval.chunks, 1):
+        for i, chunk in enumerate(relevant_chunks, 1):
             page = chunk.get("page_number", "?")
             content = chunk.get("content", "").strip()
             fallback_answer += f"**Source {i} (Page {page}):**\n{content}\n\n"

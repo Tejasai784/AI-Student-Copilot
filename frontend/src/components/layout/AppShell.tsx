@@ -22,10 +22,13 @@ import {
   ChevronRight,
   Menu,
   Sparkles,
+  LogIn,
+  LogOut,
 } from 'lucide-react';
 import { useTheme } from '../../context/ThemeContext';
 import { api } from '../../lib/api';
-import { StudentProfile } from '../../types';
+import { AuthUser, StudentProfile } from '../../types';
+import { AuthModal } from '../auth/AuthModal';
 
 export type NavTab =
   | 'dashboard'
@@ -57,35 +60,56 @@ export const AppShell: React.FC<AppShellProps> = ({ currentTab, onSelectTab, chi
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [providerInfo, setProviderInfo] = useState<string>('Detecting...');
   const [profile, setProfile] = useState<StudentProfile | null>(null);
+  const [authUser, setAuthUser] = useState<AuthUser | null>(null);
+  const [authModalOpen, setAuthModalOpen] = useState(false);
 
-  useEffect(() => {
+  const loadAccountAndProfile = () => {
+    Promise.all([
+      api.getProfile().catch(() => null),
+      api.getCurrentUser().catch(() => null),
+    ]).then(([p, u]) => {
+      if (p && p.name) setProfile(p);
+      setAuthUser(u);
+    });
+  };
+
+  const refreshProviderBadge = () => {
     api.getProvidersTelemetry()
       .then((tel) => {
         if (tel.gemini?.configured && tel.gemini?.connection === 'SUCCESS') {
           setProviderInfo(`Gemini (${tel.gemini.model})`);
-        } else if (tel.openai?.configured) {
+        } else if (tel.openai?.configured && tel.openai?.connection === 'SUCCESS') {
           setProviderInfo(`OpenAI (${tel.openai.model})`);
+        } else if (tel.gemini?.configured) {
+          setProviderInfo(`Gemini Offline (${tel.gemini.connection || 'Check Key'})`);
         } else {
           setProviderInfo('Offline Mode');
         }
       })
       .catch(() => setProviderInfo('Offline Mode'));
+  };
+
+  useEffect(() => {
+    refreshProviderBadge();
+    const handler = () => refreshProviderBadge();
+    window.addEventListener('asip-provider-updated', handler);
+    return () => window.removeEventListener('asip-provider-updated', handler);
   }, []);
 
   useEffect(() => {
-    api.getProfile()
-      .then((p) => {
-        if (p && p.name) {
-          setProfile(p);
-        }
-      })
-      .catch(console.error);
+    loadAccountAndProfile();
   }, [currentTab]);
 
-  const studentName = profile?.name || 'M Teja sai';
+  useEffect(() => {
+    const authHandler = () => loadAccountAndProfile();
+    window.addEventListener('asip-auth-changed', authHandler);
+    return () => window.removeEventListener('asip-auth-changed', authHandler);
+  }, []);
+
+  const studentName = profile?.name || authUser?.full_name || authUser?.username || 'Student';
   const getInitials = (name: string): string => {
     const parts = name.trim().split(/\s+/).filter(Boolean);
-    if (parts.length === 0) return 'TS';
+    if (parts.length === 0) return 'ST';
     if (parts.length === 1) return parts[0].slice(0, 2).toUpperCase();
     return (parts[0][0] + (parts[1]?.[0] || parts[0][1] || '')).toUpperCase();
   };
@@ -93,8 +117,10 @@ export const AppShell: React.FC<AppShellProps> = ({ currentTab, onSelectTab, chi
   const studentBranchOrCourse = profile?.branch ? profile.branch.toUpperCase() : 'CSE';
   const studentYear = profile?.year
     ? profile.year.replace(/\byear\b/i, 'Year')
-    : '2nd Year';
-  const studentSubtext = `${studentBranchOrCourse} · ${studentYear}`;
+    : 'Academic Workspace';
+  const studentSubtext = authUser && authUser.id !== 1
+    ? `@${authUser.username} · ${studentBranchOrCourse}`
+    : `${studentBranchOrCourse} · ${studentYear}`;
 
   const navGroups = [
     {
@@ -201,19 +227,41 @@ export const AppShell: React.FC<AppShellProps> = ({ currentTab, onSelectTab, chi
           ))}
         </div>
 
-        {/* User Pill Footer */}
-        <div className="p-3 border-t border-border bg-surface-muted/40">
+        {/* User Pill Footer & Multi-Student Account Controls */}
+        <div className="p-3 border-t border-border bg-surface-muted/40 space-y-2">
           <div className={`flex items-center gap-3 ${collapsed ? 'justify-center' : ''}`}>
             <div className="h-8 w-8 rounded-full bg-focus/15 text-focus font-heading font-bold text-xs flex items-center justify-center flex-shrink-0">
               {studentInitials}
             </div>
             {!collapsed && (
-              <div className="overflow-hidden">
+              <div className="overflow-hidden flex-1">
                 <p className="text-xs font-semibold text-ink truncate">{studentName}</p>
                 <p className="text-[11px] text-ink-muted truncate">{studentSubtext}</p>
               </div>
             )}
           </div>
+          {!collapsed && (
+            <div className="flex items-center gap-1.5">
+              <button
+                type="button"
+                onClick={() => setAuthModalOpen(true)}
+                className="flex-1 py-1.5 px-2.5 rounded-lg border border-border bg-surface hover:bg-surface-muted text-[11px] font-semibold text-ink flex items-center justify-center gap-1.5 transition-colors"
+              >
+                <LogIn size={12} className="text-focus" />
+                <span>{authUser && authUser.id !== 1 ? 'Switch Student' : 'Sign In / Register'}</span>
+              </button>
+              {authUser && authUser.id !== 1 && (
+                <button
+                  type="button"
+                  onClick={() => void api.logoutAccount()}
+                  title="Sign out to default workspace"
+                  className="p-1.5 rounded-lg border border-border bg-surface hover:bg-weak-rose/10 text-ink-muted hover:text-weak-rose transition-colors"
+                >
+                  <LogOut size={13} />
+                </button>
+              )}
+            </div>
+          )}
         </div>
       </aside>
 
@@ -234,11 +282,28 @@ export const AppShell: React.FC<AppShellProps> = ({ currentTab, onSelectTab, chi
           </div>
 
           <div className="flex items-center gap-3">
-            {/* Provider indicator badge */}
-            <div className="hidden sm:flex items-center gap-2 px-3 py-1 rounded-full bg-surface-muted border border-border text-xs font-medium text-ink-muted">
+            {/* Provider indicator badge (clickable to open Settings) */}
+            <button
+              type="button"
+              onClick={() => onSelectTab('settings')}
+              title="View or configure AI provider connection in Settings"
+              className="hidden sm:flex items-center gap-2 px-3 py-1 rounded-full bg-surface-muted border border-border hover:border-focus/40 text-xs font-medium text-ink-muted transition-colors"
+            >
               <span className={`h-2 w-2 rounded-full ${providerInfo.includes('Offline') ? 'bg-weak' : 'bg-good'}`} />
-              <span className="truncate max-w-[160px]">{providerInfo}</span>
-            </div>
+              <span className="truncate max-w-[180px]">{providerInfo}</span>
+            </button>
+
+            {/* Student Account quick button in header */}
+            <button
+              type="button"
+              onClick={() => setAuthModalOpen(true)}
+              className="flex items-center gap-1.5 px-2.5 sm:px-3 py-1.5 rounded-lg border border-border bg-surface hover:bg-surface-muted text-xs font-semibold text-ink transition-colors"
+            >
+              <LogIn size={13} className="text-focus" />
+              <span className="max-w-[96px] sm:max-w-none truncate">
+                {authUser && authUser.id !== 1 ? `@${authUser.username}` : 'Student Login'}
+              </span>
+            </button>
 
             {/* Quick Ask Tutor shortcut */}
             {currentTab !== 'chat' && (
@@ -309,6 +374,15 @@ export const AppShell: React.FC<AppShellProps> = ({ currentTab, onSelectTab, chi
           <div className="flex-1" onClick={() => setMobileMenuOpen(false)} />
         </div>
       )}
+
+      <AuthModal
+        open={authModalOpen}
+        onClose={() => setAuthModalOpen(false)}
+        onAuthenticated={() => {
+          loadAccountAndProfile();
+          refreshProviderBadge();
+        }}
+      />
     </div>
   );
 };

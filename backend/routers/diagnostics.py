@@ -11,6 +11,7 @@ from sqlalchemy import text
 from backend.config import settings
 from backend.deps import get_db_session, get_optional_current_user
 from backend.schemas import ApiResponse
+from database.database import get_database_engine_label
 from database.models import User, Document, Subject, DocumentChunk
 from rag.vector_store import get_vector_store
 
@@ -71,6 +72,8 @@ def system_statistics(
             "vector_store_count": vs.count(),
             "upload_storage_bytes": upload_bytes,
             "upload_storage_mb": round(upload_bytes / (1024 * 1024), 2),
-            "database_url_masked": settings.DATABASE_URL.split("///")[-1] if "///" in settings.DATABASE_URL else "configured"
+            "database_engine": get_database_engine_label(),
+            "vector_store_engine": "Hybrid Dense + BM25 (DB-Hydrated)",
+            "database_url_masked": settings.DATABASE_URL.split("///")[-1] if "///" in settings.DATABASE_URL else "postgresql://***configured***"
         }
     )

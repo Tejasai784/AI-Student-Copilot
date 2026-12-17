@@ -157,6 +157,7 @@ from backend.routers import (
     providers,
     diagnostics,
     goals,
+    voice,
 )
 
 app.include_router(auth.router)
@@ -173,6 +174,7 @@ app.include_router(agents.router)
 app.include_router(providers.router)
 app.include_router(diagnostics.router)
 app.include_router(goals.router)
+app.include_router(voice.router)
 
 
 # Dependency to get DB session

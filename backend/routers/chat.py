@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 import asyncio
+import anyio
 from typing import List, Dict, Any, Optional, AsyncGenerator
 from fastapi import APIRouter, Depends, HTTPException, status, Request, Query
 from sqlalchemy.orm import Session
@@ -22,7 +23,7 @@ from backend.schemas import (
     ConversationResponse,
     MessageResponse,
 )
-from database.models import User, Conversation, Message
+from database.models import User, Conversation, Message, Document
 from database.crud import (
     create_conversation,
     get_conversations,
@@ -31,6 +32,9 @@ from database.crud import (
     delete_conversation,
     get_messages,
     add_message,
+    get_student_profile,
+    get_subjects,
+    get_documents,
 )
 from services.tutor_service import (
     ask_tutor,
@@ -39,7 +43,10 @@ from services.tutor_service import (
     DEFAULT_ANSWER_MODE,
     _build_grounded_prompt,
     _build_general_prompt,
+    _build_conversational_prompt,
     _build_sources,
+    is_conversational_message,
+    filter_relevant_chunks,
 )
 from rag.retriever import retrieve_chunks, build_context_block, RetrievalResult
 from models.ai_provider import AIProviderManager
@@ -54,6 +61,74 @@ def _resolve_user_id(db: Session, user: Optional[User]) -> int:
     from database.crud import ensure_default_user
     default_user = ensure_default_user(db)
     return default_user.id if default_user and default_user.id else 1
+
+
+def _load_doc_map(db: Session, user_id: Optional[int] = None) -> Dict[int, Document]:
+    """Loads document_id -> Document mapping for accurate citation filenames."""
+    try:
+        docs = get_documents(db, user_id=user_id)
+        return {d.id: d for d in docs}
+    except Exception:
+        return {}
+
+
+def _load_syllabus_context(
+    db: Session,
+    user_id: Optional[int],
+    subject_id: Optional[int] = None,
+) -> str:
+    """Builds concise student course & syllabus summary so AI Tutor can answer syllabus & greeting prompts."""
+    try:
+        parts: List[str] = []
+        profile = get_student_profile(db, user_id=user_id)
+        if profile:
+            parts.append(
+                f"Student: {profile.name} ({profile.course}, {profile.branch}, {profile.year}, {profile.semester})"
+            )
+
+        subjects = get_subjects(db, user_id=user_id)
+        if subject_id is not None:
+            filtered = [s for s in subjects if s.id == subject_id]
+            if filtered:
+                subjects = filtered
+
+        if not subjects:
+            parts.append("Registered Courses / Syllabus: None added yet.")
+            return "\n".join(parts)
+
+        parts.append(f"Registered Courses & Syllabus ({len(subjects)}):")
+        for subj in subjects[:8]:
+            topics = sorted(subj.topics or [], key=lambda t: (t.unit_number, t.id))
+            if topics:
+                topic_strs = [
+                    f"Unit {t.unit_number}: {t.topic_name} [{'Done' if t.is_completed else 'Pending'}]"
+                    for t in topics[:12]
+                ]
+                parts.append(f"- {subj.name} ({subj.code}): " + "; ".join(topic_strs))
+            else:
+                desc = f" — {subj.description}" if subj.description else ""
+                parts.append(f"- {subj.name} ({subj.code}){desc} [No syllabus topics added yet]")
+        return "\n".join(parts)
+    except Exception:
+        return ""
+
+
+def _format_recent_history(db: Session, conversation_id: int, limit: int = 6) -> str:
+    """Formats recent prior messages in a conversation for multi-turn continuity."""
+    try:
+        msgs = get_messages(db, conversation_id)
+        if len(msgs) <= 1:
+            return ""
+        prior = msgs[:-1][-limit:]
+        if not prior:
+            return ""
+        lines = []
+        for m in prior:
+            speaker = "Student" if m.role == "user" else "AI Tutor"
+            lines.append(f"{speaker}: {m.content[:400]}")
+        return "\n".join(lines)
+    except Exception:
+        return ""
 
 
 # ============================================================================
@@ -82,20 +157,31 @@ def ask_ai_tutor(
             subject_id=req.subject_id
         )
 
-    # 2. Record User Message
+    # 2. Record User Message & release DB lock before external LLM call
     add_message(
         db=db,
         conversation_id=conv.id,
         role="user",
         content=req.question
     )
+    history_text = _format_recent_history(db, conv.id)
+    db_docs = _load_doc_map(db, user_id=user_id)
+    syllabus_context = _load_syllabus_context(db, user_id, req.subject_id)
+    from rag.vector_store import get_vector_store
+    v_store = get_vector_store()
+    if v_store.count() == 0:
+        v_store.hydrate_from_db(db)
+    db.commit()
 
-    # 3. Call Tutor Service (RAG + AI Provider)
+    # 3. Call Tutor Service (RAG + Syllabus + Intent + AI Provider)
     tutor_resp: TutorResponse = ask_tutor(
         query=req.question,
         subject_id=req.subject_id,
         answer_mode=req.style,
-        user_id=user_id
+        db_docs=db_docs,
+        user_id=user_id,
+        conversation_history=history_text,
+        syllabus_context=syllabus_context,
     )
 
     citations = [
@@ -159,55 +245,92 @@ async def _stream_chat_events(
             subject_id=subject_id
         )
 
-    # 2. Record User Message
+    # 2. Record User Message and commit immediately so no SQLite write lock is held during streaming
     add_message(
         db=db,
         conversation_id=conv.id,
         role="user",
         content=question
     )
+    history_text = _format_recent_history(db, conv.id)
+    db_docs = _load_doc_map(db, user_id=user_id)
+    syllabus_context = _load_syllabus_context(db, user_id, subject_id)
+    conv_id = conv.id
+    from rag.vector_store import get_vector_store
+    v_store = get_vector_store()
+    if v_store.count() == 0:
+        v_store.hydrate_from_db(db)
+    db.commit()
 
     try:
-        # Event: Initial Status
-        yield {
-            "event": "status",
-            "data": json.dumps({"stage": "retrieving", "message": "Searching course materials..."})
-        }
+        is_greeting = is_conversational_message(question)
+        mode_instruction = ANSWER_MODES.get(style, ANSWER_MODES[DEFAULT_ANSWER_MODE])
+        sources: List[Dict[str, Any]] = []
 
-        # 3. Retrieve relevant chunks (RAG)
-        retrieval: RetrievalResult = retrieve_chunks(
-            query=question,
-            top_k=settings.RAG_TOP_K,
-            subject_id=subject_id,
-            user_id=user_id
-        )
-
-        has_material = len(retrieval.chunks) > 0
-        sources = _build_sources(retrieval.chunks)
-
-        # Event: Sources / Citations
-        if sources:
+        if is_greeting:
             yield {
-                "event": "source",
-                "data": json.dumps({"sources": sources})
+                "event": "status",
+                "data": json.dumps({"stage": "thinking", "message": "Understanding greeting & workspace context..."})
+            }
+            yield {
+                "event": "agent_step",
+                "data": json.dumps({
+                    "agent": "AI Tutor",
+                    "action": "Thinking through conversational prompt and enrolled courses"
+                })
+            }
+            system_prompt, user_prompt = _build_conversational_prompt(
+                question, mode_instruction, syllabus_context=syllabus_context
+            )
+        else:
+            # Event: Initial Status
+            yield {
+                "event": "status",
+                "data": json.dumps({"stage": "retrieving", "message": "Searching course materials..."})
             }
 
-        # Event: Agent Step
-        yield {
-            "event": "agent_step",
-            "data": json.dumps({
-                "agent": "AI Tutor",
-                "action": "Analyzing retrieved context and synthesizing grounded academic response"
-            })
-        }
+            # 3. Retrieve relevant chunks (RAG) off the event loop & filter irrelevant hits
+            retrieval: RetrievalResult = await anyio.to_thread.run_sync(
+                lambda: retrieve_chunks(
+                    query=question,
+                    top_k=settings.RAG_TOP_K,
+                    subject_id=subject_id,
+                    user_id=user_id,
+                )
+            )
+            relevant_chunks = filter_relevant_chunks(question, retrieval.chunks)
+            has_material = len(relevant_chunks) > 0
+            sources = _build_sources(relevant_chunks, db_docs) if has_material else []
 
-        # 4. Prompt Assembly
-        mode_instruction = ANSWER_MODES.get(style, ANSWER_MODES[DEFAULT_ANSWER_MODE])
-        if has_material:
-            context_block = build_context_block(retrieval.chunks)
-            system_prompt, user_prompt = _build_grounded_prompt(question, context_block, mode_instruction)
-        else:
-            system_prompt, user_prompt = _build_general_prompt(question, mode_instruction)
+            # Event: Sources / Citations (only when chunks actually match the question)
+            if sources:
+                yield {
+                    "event": "source",
+                    "data": json.dumps({"sources": sources})
+                }
+
+            # Event: Agent Step
+            yield {
+                "event": "agent_step",
+                "data": json.dumps({
+                    "agent": "AI Tutor",
+                    "action": "Thinking through syllabus context, retrieved notes, and academic concepts"
+                })
+            }
+
+            # 4. Prompt Assembly
+            if has_material:
+                context_block = build_context_block(relevant_chunks)
+                system_prompt, user_prompt = _build_grounded_prompt(
+                    question, context_block, mode_instruction, syllabus_context=syllabus_context
+                )
+            else:
+                system_prompt, user_prompt = _build_general_prompt(
+                    question, mode_instruction, syllabus_context=syllabus_context
+                )
+
+        if history_text:
+            user_prompt = f"RECENT CONVERSATION HISTORY:\n{history_text}\n\n{user_prompt}"
 
         # Event: Status (generating)
         yield {
@@ -215,66 +338,80 @@ async def _stream_chat_events(
             "data": json.dumps({"stage": "generating", "message": "Streaming answer tokens..."})
         }
 
-        # 5. Resilient token generation with mid-stream provider fallback
+        # 5. Resilient token generation off the asyncio event loop
         mgr = AIProviderManager()
         full_answer = ""
         current_model = "local"
-
-        for item in mgr.stream_text_with_resilience(
+        _SENTINEL = object()
+        stream_iter = mgr.stream_text_with_resilience(
             prompt=user_prompt,
             system_instruction=system_prompt,
             temperature=0.3,
             max_tokens=2000
-        ):
-            if await request.is_disconnected():
-                logger.info("Client disconnected from chat stream.")
-                return
+        )
 
-            itype = item.get("type")
-            if itype == "provider_info":
-                current_model = item.get("model", current_model)
-                yield {
-                    "event": "status",
-                    "data": json.dumps({
-                        "stage": "generating",
-                        "provider": item.get("provider"),
-                        "model": current_model
-                    })
-                }
-            elif itype == "token":
-                token_text = item.get("text", "")
-                full_answer += token_text
-                yield {
-                    "event": "token",
-                    "data": json.dumps({"text": token_text})
-                }
-                await asyncio.sleep(0.01)
-            elif itype == "provider_switch":
-                # Clear partial text so fallback starts clean without splicing
-                full_answer = ""
-                current_model = item.get("to_provider", "Offline")
-                yield {
-                    "event": "provider_switch",
-                    "data": json.dumps(item)
-                }
-            elif itype == "done":
-                current_model = item.get("model", current_model)
+        try:
+            while True:
+                if await request.is_disconnected():
+                    logger.info("Client disconnected from chat stream.")
+                    return
+
+                item = await anyio.to_thread.run_sync(next, stream_iter, _SENTINEL)
+                if item is _SENTINEL:
+                    break
+
+                itype = item.get("type")
+                if itype == "provider_info":
+                    current_model = item.get("model", current_model)
+                    yield {
+                        "event": "status",
+                        "data": json.dumps({
+                            "stage": "generating",
+                            "provider": item.get("provider"),
+                            "model": current_model
+                        })
+                    }
+                elif itype == "token":
+                    token_text = item.get("text", "")
+                    full_answer += token_text
+                    yield {
+                        "event": "token",
+                        "data": json.dumps({"text": token_text})
+                    }
+                    await asyncio.sleep(0.005)
+                elif itype == "provider_switch":
+                    # Clear partial text so fallback starts clean without splicing
+                    full_answer = ""
+                    current_model = item.get("to_provider", "Offline")
+                    yield {
+                        "event": "provider_switch",
+                        "data": json.dumps(item)
+                    }
+                elif itype == "done":
+                    current_model = item.get("model", current_model)
+        finally:
+            if hasattr(stream_iter, "close"):
+                try:
+                    stream_iter.close()
+                except Exception:
+                    pass
 
         # 6. Record Assistant Message in DB
         assistant_msg = add_message(
             db=db,
-            conversation_id=conv.id,
+            conversation_id=conv_id,
             role="assistant",
             content=full_answer,
             agent_name=current_model,
             citations_json=json.dumps(sources) if sources else None
         )
+        db.commit()
 
         # Event: Done
         yield {
             "event": "done",
             "data": json.dumps({
-                "conversation_id": conv.id,
+                "conversation_id": conv_id,
                 "message_id": assistant_msg.id,
                 "model_used": current_model,
                 "total_chars": len(full_answer),

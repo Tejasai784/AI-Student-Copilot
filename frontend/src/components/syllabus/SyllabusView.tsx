@@ -31,6 +31,8 @@ export const SyllabusView: React.FC = () => {
   const [showAddTopic, setShowAddTopic] = useState(false);
   const [newTopicUnit, setNewTopicUnit] = useState<number>(1);
   const [newTopicName, setNewTopicName] = useState('');
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [seeding, setSeeding] = useState(false);
 
   const loadSubjects = async () => {
     try {
@@ -72,11 +74,28 @@ export const SyllabusView: React.FC = () => {
   const handleToggleTopic = async (topicId: number) => {
     if (!selectedSubjectId) return;
     try {
+      setErrorMsg(null);
       await api.toggleTopic(selectedSubjectId, topicId);
       await loadSubjectDetails(selectedSubjectId);
       await loadSubjects();
     } catch (err: any) {
-      alert(`Toggle failed: ${err.message}`);
+      setErrorMsg(`Toggle failed: ${err.message}`);
+    }
+  };
+
+  const handleSeedCourses = async () => {
+    try {
+      setErrorMsg(null);
+      setSeeding(true);
+      const seeded = await api.seedDefaultSubjects();
+      setSubjects(seeded);
+      if (seeded.length > 0 && selectedSubjectId === null) {
+        setSelectedSubjectId(seeded[0].id);
+      }
+    } catch (err: any) {
+      setErrorMsg(`Failed to seed starter courses: ${err.message}`);
+    } finally {
+      setSeeding(false);
     }
   };
 
@@ -84,6 +103,7 @@ export const SyllabusView: React.FC = () => {
     e.preventDefault();
     if (!newSubjName.trim() || !newSubjCode.trim()) return;
     try {
+      setErrorMsg(null);
       const created = await api.createSubject({
         name: newSubjName.trim(),
         code: newSubjCode.trim(),
@@ -97,7 +117,7 @@ export const SyllabusView: React.FC = () => {
       await loadSubjects();
       setSelectedSubjectId(created.id);
     } catch (err: any) {
-      alert(`Failed to add subject: ${err.message}`);
+      setErrorMsg(`Failed to add subject: ${err.message}`);
     }
   };
 
@@ -105,6 +125,7 @@ export const SyllabusView: React.FC = () => {
     e.preventDefault();
     if (!selectedSubjectId || !newTopicName.trim()) return;
     try {
+      setErrorMsg(null);
       await api.addTopic(selectedSubjectId, {
         unit_number: Number(newTopicUnit),
         topic_name: newTopicName.trim(),
@@ -114,7 +135,7 @@ export const SyllabusView: React.FC = () => {
       await loadSubjectDetails(selectedSubjectId);
       await loadSubjects();
     } catch (err: any) {
-      alert(`Failed to add topic: ${err.message}`);
+      setErrorMsg(`Failed to add topic: ${err.message}`);
     }
   };
 
@@ -141,6 +162,16 @@ export const SyllabusView: React.FC = () => {
           </p>
         </div>
         <div className="flex items-center gap-2">
+          {subjects.length === 0 && (
+            <button
+              onClick={handleSeedCourses}
+              disabled={seeding}
+              className="px-3.5 py-2 rounded-xl border border-border bg-surface hover:bg-surface-muted text-ink font-semibold text-xs shadow-sm transition-colors flex items-center gap-1.5 disabled:opacity-50"
+            >
+              <RefreshCw size={14} className={seeding ? 'animate-spin' : ''} />
+              <span>{seeding ? 'Loading...' : 'Load Starter Courses'}</span>
+            </button>
+          )}
           <button
             onClick={() => setShowAddSubject(true)}
             className="px-3.5 py-2 rounded-xl bg-focus text-white font-semibold text-xs hover:bg-focus-hover shadow-sm transition-colors flex items-center gap-1.5"
@@ -150,6 +181,15 @@ export const SyllabusView: React.FC = () => {
           </button>
         </div>
       </div>
+
+      {errorMsg && (
+        <div className="p-3.5 rounded-xl bg-weak-rose/10 border border-weak-rose/30 text-weak-rose text-xs flex items-center justify-between gap-2">
+          <span>{errorMsg}</span>
+          <button type="button" onClick={() => setErrorMsg(null)} className="font-semibold underline">
+            Dismiss
+          </button>
+        </div>
+      )}
 
       <div className="grid grid-cols-1 lg:grid-cols-4 gap-8">
         {/* Left: Subjects List */}

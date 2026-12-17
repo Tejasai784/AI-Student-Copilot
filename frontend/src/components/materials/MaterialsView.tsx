@@ -28,10 +28,14 @@ export const MaterialsView: React.FC = () => {
   const [loadingChunks, setLoadingChunks] = useState(false);
 
   // Form state
+  const [uploadMode, setUploadMode] = useState<'file' | 'text'>('file');
   const [targetSubjectId, setTargetSubjectId] = useState<number | ''>('');
   const [docType, setDocType] = useState('Lecture Notes');
   const [unitNumber, setUnitNumber] = useState<number | ''>('');
   const [topicName, setTopicName] = useState('');
+  const [noteTitle, setNoteTitle] = useState('');
+  const [noteContent, setNoteContent] = useState('');
+  const [seedingSubjects, setSeedingSubjects] = useState(false);
   const fileInputRef = useRef<HTMLInputElement>(null);
 
   const loadData = async () => {
@@ -57,25 +61,65 @@ export const MaterialsView: React.FC = () => {
     loadData();
   }, [selectedSubject]);
 
+  const handleSeedCourses = async () => {
+    try {
+      setSeedingSubjects(true);
+      setUploadError(null);
+      const seeded = await api.seedDefaultSubjects();
+      setSubjects(seeded);
+      if (seeded.length > 0) setTargetSubjectId(seeded[0].id);
+      setUploadSuccess('Starter courses added! You can now upload or paste study notes.');
+    } catch (err: any) {
+      setUploadError(err.message || 'Could not seed starter courses.');
+    } finally {
+      setSeedingSubjects(false);
+    }
+  };
+
   const handleFileUpload = async (e: React.FormEvent) => {
     e.preventDefault();
     setUploadError(null);
     setUploadSuccess(null);
+
+    if (uploadMode === 'text') {
+      if (!noteTitle.trim() || noteContent.trim().length < 20) {
+        setUploadError('Enter a note title and at least 20 characters of study content.');
+        return;
+      }
+      try {
+        setUploading(true);
+        const doc = await api.uploadTextNote({
+          title: noteTitle.trim(),
+          content: noteContent.trim(),
+          subject_id: targetSubjectId ? Number(targetSubjectId) : undefined,
+          unit_number: unitNumber ? Number(unitNumber) : undefined,
+          topic_name: topicName.trim() || undefined,
+          document_type: docType,
+        });
+        setUploadSuccess(`"${doc.filename}" saved and indexed into RAG vector search!`);
+        setNoteTitle('');
+        setNoteContent('');
+        setTopicName('');
+        setUnitNumber('');
+        await loadData();
+      } catch (err: any) {
+        setUploadError(err.message || 'Failed to save study note.');
+      } finally {
+        setUploading(false);
+      }
+      return;
+    }
 
     const files = fileInputRef.current?.files;
     if (!files || files.length === 0) {
       setUploadError('Please choose a file to upload.');
       return;
     }
-    if (!targetSubjectId) {
-      setUploadError('Please select a subject for this material.');
-      return;
-    }
 
     const file = files[0];
     const formData = new FormData();
     formData.append('file', file);
-    formData.append('subject_id', String(targetSubjectId));
+    if (targetSubjectId) formData.append('subject_id', String(targetSubjectId));
     formData.append('document_type', docType);
     if (unitNumber) formData.append('unit_number', String(unitNumber));
     if (topicName.trim()) formData.append('topic_name', topicName.trim());
@@ -89,7 +133,7 @@ export const MaterialsView: React.FC = () => {
       setUnitNumber('');
       await loadData();
     } catch (err: any) {
-      setUploadError(err.message || 'File upload failed. Ensure file is valid PDF/DOCX/TXT/MD under 50MB.');
+      setUploadError(err.message || 'File upload failed. Ensure file is valid PDF/DOCX/TXT/MD under 25MB.');
     } finally {
       setUploading(false);
     }
@@ -187,9 +231,47 @@ export const MaterialsView: React.FC = () => {
             </div>
             <div>
               <h2 className="font-heading font-bold text-base text-ink">Upload Academic Material</h2>
-              <p className="text-xs text-ink-muted">PDF, DOCX, TXT, MD, CSV (max 50MB)</p>
+              <p className="text-xs text-ink-muted">Upload files (PDF, DOCX, TXT, MD) or paste notes directly</p>
             </div>
           </div>
+
+          {/* Mode Tabs */}
+          <div className="grid grid-cols-2 gap-1 p-1 rounded-xl bg-canvas border border-border text-xs">
+            <button
+              type="button"
+              onClick={() => setUploadMode('file')}
+              className={`py-1.5 rounded-lg font-semibold transition-colors ${
+                uploadMode === 'file' ? 'bg-focus text-white' : 'text-ink-muted hover:text-ink'
+              }`}
+            >
+              Upload File
+            </button>
+            <button
+              type="button"
+              onClick={() => setUploadMode('text')}
+              className={`py-1.5 rounded-lg font-semibold transition-colors ${
+                uploadMode === 'text' ? 'bg-focus text-white' : 'text-ink-muted hover:text-ink'
+              }`}
+            >
+              Paste Study Notes
+            </button>
+          </div>
+
+          {subjects.length === 0 && (
+            <div className="p-3 rounded-xl bg-focus/5 border border-focus/20 text-xs space-y-2">
+              <p className="text-ink-muted">
+                No subjects created yet. Uploads will auto-create <strong>General Studies</strong>, or load starter courses:
+              </p>
+              <button
+                type="button"
+                onClick={handleSeedCourses}
+                disabled={seedingSubjects}
+                className="w-full py-1.5 px-3 rounded-lg bg-focus text-white font-semibold hover:bg-focus-hover disabled:opacity-50 transition-colors"
+              >
+                {seedingSubjects ? 'Loading Starter Courses...' : 'Load Starter Courses (Python, DSA, DBMS)'}
+              </button>
+            </div>
+          )}
 
           {uploadError && (
             <div className="p-3 rounded-lg bg-weak-rose/10 border border-weak-rose/20 text-weak-rose text-xs flex items-start gap-2">
@@ -206,23 +288,49 @@ export const MaterialsView: React.FC = () => {
           )}
 
           <form onSubmit={handleFileUpload} className="space-y-4 text-xs">
-            <div>
-              <label className="block font-medium text-ink mb-1.5">File Document *</label>
-              <input
-                ref={fileInputRef}
-                type="file"
-                accept=".pdf,.docx,.txt,.md,.csv,.json"
-                className="w-full text-xs text-ink file:mr-3 file:py-2 file:px-3 file:rounded-lg file:border-0 file:text-xs file:font-semibold file:bg-surface-muted file:text-ink hover:file:bg-border cursor-pointer border border-border rounded-lg p-1.5 bg-canvas"
-              />
-            </div>
+            {uploadMode === 'file' ? (
+              <div>
+                <label className="block font-medium text-ink mb-1.5">File Document *</label>
+                <input
+                  ref={fileInputRef}
+                  type="file"
+                  accept=".pdf,.docx,.txt,.md,.csv,.json"
+                  className="w-full text-xs text-ink file:mr-3 file:py-2 file:px-3 file:rounded-lg file:border-0 file:text-xs file:font-semibold file:bg-surface-muted file:text-ink hover:file:bg-border cursor-pointer border border-border rounded-lg p-1.5 bg-canvas"
+                />
+              </div>
+            ) : (
+              <>
+                <div>
+                  <label className="block font-medium text-ink mb-1.5">Note Title *</label>
+                  <input
+                    type="text"
+                    placeholder="e.g. Python Decorators & Generators"
+                    value={noteTitle}
+                    onChange={(e) => setNoteTitle(e.target.value)}
+                    className="w-full rounded-lg border border-border bg-canvas px-3 py-2 text-ink text-xs focus:outline-none focus:border-focus"
+                  />
+                </div>
+                <div>
+                  <label className="block font-medium text-ink mb-1.5">Study Content *</label>
+                  <textarea
+                    rows={5}
+                    placeholder="Paste lecture notes, definitions, or exam formulas here..."
+                    value={noteContent}
+                    onChange={(e) => setNoteContent(e.target.value)}
+                    className="w-full rounded-lg border border-border bg-canvas px-3 py-2 text-ink text-xs focus:outline-none focus:border-focus"
+                  />
+                </div>
+              </>
+            )}
 
             <div>
-              <label className="block font-medium text-ink mb-1.5">Subject *</label>
+              <label className="block font-medium text-ink mb-1.5">Subject</label>
               <select
                 value={targetSubjectId}
-                onChange={(e) => setTargetSubjectId(Number(e.target.value))}
+                onChange={(e) => setTargetSubjectId(e.target.value ? Number(e.target.value) : '')}
                 className="w-full rounded-lg border border-border bg-canvas px-3 py-2 text-ink text-xs focus:outline-none focus:border-focus"
               >
+                <option value="">General Studies (Auto-assign)</option>
                 {subjects.map((s) => (
                   <option key={s.id} value={s.id}>
                     {s.name} ({s.code})

@@ -22,7 +22,7 @@ from backend.schemas import (
     TokenResponse,
     UserResponse,
 )
-from database.models import User, RefreshToken
+from database.models import User, RefreshToken, StudentProfile, StudentSettings
 
 router = APIRouter(prefix="/api/v1/auth", tags=["Authentication"])
 
@@ -55,6 +55,20 @@ def register_user(req: UserRegisterRequest, db: Session = Depends(get_db_session
         is_active=True,
     )
     db.add(user)
+    db.flush()
+
+    # Initialize isolated StudentProfile & StudentSettings persisted in the database
+    db.add(
+        StudentProfile(
+            user_id=user.id,
+            name=user.full_name or user.username,
+            course="B.Tech / Undergraduate",
+            branch="Computer Science",
+            year="1st Year",
+            semester="1st Semester",
+        )
+    )
+    db.add(StudentSettings(user_id=user.id))
     db.commit()
     db.refresh(user)
 
@@ -137,7 +151,8 @@ def login_user(
             access_token=access_token,
             token_type="bearer",
             refresh_token=refresh_token,
-            expires_in=settings.ACCESS_TOKEN_EXPIRE_MINUTES * 60
+            expires_in=settings.ACCESS_TOKEN_EXPIRE_MINUTES * 60,
+            user=UserResponse.model_validate(user),
         ),
         message="Login successful."
     )

@@ -19,9 +19,9 @@ from services.analytics_service import detect_weak_topics, compute_performance
 from services.llm_client import call_llm, llm_available
 
 
-def _priority_topics(db: Session) -> List[Dict[str, Any]]:
-    weak = detect_weak_topics(db)
-    subjects = get_subjects(db)
+def _priority_topics(db: Session, user_id: Optional[int] = None) -> List[Dict[str, Any]]:
+    weak = detect_weak_topics(db, user_id=user_id)
+    subjects = get_subjects(db, user_id=user_id)
     upcoming = get_upcoming_exams(db)
     urgent_ids = {e.subject_id for e in upcoming if e.exam_date <= date.today() + timedelta(days=7)}
 
@@ -73,6 +73,7 @@ def generate_study_plan(
     session_minutes: int = 45,
     weekly_hours: int = 10,
     exam_focus: Optional[str] = None,
+    user_id: Optional[int] = None,
 ) -> Any:
     horizon = "daily" if horizon == "daily" else "weekly"
     session_minutes = max(15, min(int(session_minutes), 180))
@@ -82,7 +83,7 @@ def generate_study_plan(
     if horizon == "daily":
         sessions_per_day = max(1, min(sessions_per_day, 4))
 
-    topics = _priority_topics(db)
+    topics = _priority_topics(db, user_id=user_id)
     upcoming = get_upcoming_exams(db)
     focus = exam_focus
     if not focus and upcoming:
@@ -124,10 +125,10 @@ def generate_study_plan(
     )
     if llm_available():
         try:
-            perf = compute_performance(db)
+            perf = compute_performance(db, user_id=user_id)
             text, _ = call_llm(
                 f"Write a 3-sentence coaching note for a student. Weak topics: "
-                f"{[w.get('topic_name') for w in detect_weak_topics(db)]}. "
+                f"{[w.get('topic_name') for w in detect_weak_topics(db, user_id=user_id)]}. "
                 f"Overall accuracy {perf.get('overall_accuracy')}%. Horizon={horizon}.",
                 "You are a study coach. Be practical and kind. No secrets.",
             )
@@ -143,6 +144,7 @@ def generate_study_plan(
         tasks=tasks,
         exam_focus=focus,
         notes=notes,
+        user_id=user_id,
     )
 
 

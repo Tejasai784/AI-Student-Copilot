@@ -37,6 +37,7 @@ class TokenResponse(BaseModel):
     token_type: str = "bearer"
     refresh_token: Optional[str] = None
     expires_in: int
+    user: Optional[UserResponse] = None
 
 
 class UserResponse(BaseModel):
@@ -158,6 +159,7 @@ class ValidatedCitationResponse(BaseModel):
     source_id: str
     vector_id: str
     document_id: Optional[int] = None
+    document_name: Optional[str] = None
     page_number: Any = 1
     chunk_index: int = 0
     topic_name: str = "General"

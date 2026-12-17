@@ -121,7 +121,7 @@ class AgentOrchestrator:
         plan_steps.append("Invoke Evaluation & Critic Agent for consistency and rubric check")
         plan_steps.append("Update student long-term memory")
 
-        # Create AgentRun record in DB
+        # Create AgentRun record in DB and commit immediately so no write lock stays open during LLM calls
         agent_run = create_agent_run(
             db=db,
             agent_name="AGI Controller",
@@ -129,6 +129,10 @@ class AgentOrchestrator:
             plan_json=json.dumps(plan_steps)
         )
         agent_run_id = agent_run.id
+        try:
+            db.commit()
+        except Exception:
+            pass
 
         trace: List[ExecutionTraceStep] = []
         step_num = 1
@@ -293,6 +297,10 @@ class AgentOrchestrator:
             execution_trace_json=json.dumps(trace_serializable),
             retry_count=retry_count
         )
+        try:
+            db.commit()
+        except Exception:
+            pass
 
         return OrchestratorResult(
             query=query,
