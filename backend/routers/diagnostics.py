@@ -18,7 +18,7 @@ from rag.vector_store import get_vector_store
 router = APIRouter(prefix="/api/v1/diagnostics", tags=["System Diagnostics"])
 
 
-@router.get("/health", response_model=ApiResponse[Dict[str, Any]])
+@router.api_route("/health", methods=["GET", "HEAD"], response_model=ApiResponse[Dict[str, Any]])
 def health_check(db: Session = Depends(get_db_session)):
     """Liveness and readiness health check probe."""
     db_ok = False

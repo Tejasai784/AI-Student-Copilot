@@ -745,3 +745,12 @@ def test_provider_telemetry_parallel_and_ttl_cached(monkeypatch):
     assert calls == {"gemini": 1, "openai": 1}
 
 
+def test_health_endpoints_support_head_for_uptime_monitors(isolated_client):
+    client, _ = isolated_client
+    for path in ("/api/v1/diagnostics/health", "/api/health"):
+        get_resp = client.get(path)
+        assert get_resp.status_code == 200
+        head_resp = client.head(path)
+        assert head_resp.status_code == 200
+
+

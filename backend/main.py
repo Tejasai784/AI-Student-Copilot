@@ -257,7 +257,7 @@ class MemoryCreateRequest(BaseModel):
 # API ENDPOINTS
 # ============================================================================
 
-@app.get("/api/health", tags=["System"])
+@app.api_route("/api/health", methods=["GET", "HEAD"], tags=["System"])
 def health_check(db: Session = Depends(get_db_session)):
     """System health check and diagnostic status."""
     v_store = get_vector_store()
