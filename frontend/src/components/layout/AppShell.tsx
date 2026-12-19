@@ -74,8 +74,29 @@ export const AppShell: React.FC<AppShellProps> = ({ currentTab, onSelectTab, chi
   };
 
   const refreshProviderBadge = () => {
+    let resolvedTelemetry = false;
+
+    // Fast config check (<5ms) clears "Detecting..." immediately without waiting on remote probes
+    api.getActiveProviderFast()
+      .then((fast) => {
+        if (resolvedTelemetry) return;
+        if (fast.active && !fast.active.startsWith('Offline')) {
+          setProviderInfo(fast.active);
+        } else if (fast.gemini) {
+          setProviderInfo(`Gemini (${fast.gemini_model})`);
+        } else if (fast.openai) {
+          setProviderInfo(`OpenAI (${fast.openai_model})`);
+        } else {
+          setProviderInfo('Offline Mode');
+        }
+      })
+      .catch(() => {
+        // Defer error fallback to live telemetry check below
+      });
+
     api.getProvidersTelemetry()
       .then((tel) => {
+        resolvedTelemetry = true;
         if (tel.gemini?.configured && tel.gemini?.connection === 'SUCCESS') {
           setProviderInfo(`Gemini (${tel.gemini.model})`);
         } else if (tel.openai?.configured && tel.openai?.connection === 'SUCCESS') {
@@ -86,7 +107,10 @@ export const AppShell: React.FC<AppShellProps> = ({ currentTab, onSelectTab, chi
           setProviderInfo('Offline Mode');
         }
       })
-      .catch(() => setProviderInfo('Offline Mode'));
+      .catch(() => {
+        resolvedTelemetry = true;
+        setProviderInfo('Offline Mode');
+      });
   };
 
   useEffect(() => {

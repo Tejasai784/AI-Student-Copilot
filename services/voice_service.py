@@ -112,10 +112,10 @@ def _transcribe_with_gemini(
     language: str,
     context_hint: Optional[str],
 ) -> Dict[str, Any]:
-    from google import genai
     from google.genai import types
+    from models.ai_provider import get_pooled_genai_client
 
-    client = genai.Client(api_key=settings.GEMINI_API_KEY)
+    client = get_pooled_genai_client(settings.GEMINI_API_KEY)
     hint_line = ""
     if context_hint and context_hint.strip():
         clean_hint = " ".join(context_hint.strip().split())[:200]

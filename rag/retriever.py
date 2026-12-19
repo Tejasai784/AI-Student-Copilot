@@ -9,7 +9,11 @@ from typing import List, Dict, Any, Optional
 
 from backend.config import settings
 from backend.logging_config import logger
-from rag.embeddings import get_embedding_generator
+from rag.embeddings import (
+    GeminiEmbeddingGenerator,
+    LocalSemanticEmbeddingGenerator,
+    get_embedding_generator,
+)
 from rag.vector_store import get_vector_store
 
 
@@ -63,8 +67,43 @@ def retrieve_chunks(
     if db is not None and v_store.count() == 0:
         v_store.hydrate_from_db(db)
 
-    # 1. Embed query
+    if v_store.count() == 0:
+        logger.debug("Vector store is empty; skipping query embedding API call.")
+        return RetrievalResult(subject_id=subject_id, unit_number=unit_number, user_id=user_id)
+
+    # Pre-check matching candidate chunks so we skip remote embedding API calls
+    # when no chunks match filters OR when all stored chunks use 1024-dim local hashes.
+    metas = getattr(v_store, "metadata", None)
+    candidate_metas: Optional[List[Dict[str, Any]]] = None
+    if isinstance(metas, list) and len(metas) == v_store.count():
+        candidate_metas = []
+        for meta in metas:
+            if subject_id is not None and meta.get("subject_id") != subject_id:
+                continue
+            if unit_number is not None and meta.get("unit_number") != unit_number:
+                continue
+            if user_id is not None:
+                chunk_user = meta.get("user_id")
+                if chunk_user is not None and chunk_user != user_id:
+                    continue
+                elif chunk_user is None and user_id != 1:
+                    continue
+            candidate_metas.append(meta)
+
+        if not candidate_metas:
+            logger.debug("No candidate chunks match filters; skipping query embedding API call.")
+            return RetrievalResult(subject_id=subject_id, unit_number=unit_number, user_id=user_id)
+
+    # 1. Embed query (align dimension when indexed chunks are local 1024-dim vectors)
     embedder = get_embedding_generator()
+    if (
+        isinstance(embedder, GeminiEmbeddingGenerator)
+        and candidate_metas is not None
+        and all(m.get("embedding_dim") == 1024 for m in candidate_metas)
+    ):
+        logger.debug("Using local 1024-dim embedder to match indexed chunks cleanly without API roundtrip.")
+        embedder = LocalSemanticEmbeddingGenerator()
+
     query_embedding = embedder.embed_text(query.strip())
     logger.debug(f"Query embedded: dim={len(query_embedding)}, query='{query[:60]}...'")
 

@@ -416,6 +416,19 @@ export const api = {
     return handleResponse<any>(res);
   },
 
+  async getActiveProviderFast(): Promise<{
+    gemini: boolean;
+    openai: boolean;
+    offline: boolean;
+    gemini_model: string;
+    openai_model: string;
+    preferred: string;
+    active: string;
+  }> {
+    const res = await apiFetch(`${API_BASE}/providers`);
+    return handleResponse(res);
+  },
+
   async getProvidersTelemetry(refresh = false): Promise<ProviderTelemetry> {
     const url = refresh ? `${API_BASE}/providers/telemetry?refresh=true` : `${API_BASE}/providers/telemetry`;
     const res = await apiFetch(url);

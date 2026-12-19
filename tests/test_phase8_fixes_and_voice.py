@@ -670,4 +670,78 @@ def test_openai_auth_error_trips_circuit_and_configure_clear(isolated_client, mo
     assert captured.get("OPENAI_API_KEY") == ""
 
 
+def test_retrieve_chunks_skips_embedding_when_store_empty(isolated_client, monkeypatch):
+    import rag.retriever as retriever_mod
+
+    class _FailIfCalledEmbedder:
+        def embed_text(self, text: str):
+            raise AssertionError("embed_text must not be called when vector store has no candidate chunks")
+
+    monkeypatch.setattr(retriever_mod, "get_embedding_generator", lambda: _FailIfCalledEmbedder())
+    res = retriever_mod.retrieve_chunks("Explain relational normalization")
+    assert res.chunks == []
+    assert res.query_embedding == []
+
+
+def test_gemini_embedding_query_cache_hits_once(monkeypatch):
+    from types import SimpleNamespace
+    from rag.embeddings import GeminiEmbeddingGenerator
+
+    GeminiEmbeddingGenerator.clear_cache()
+    gen = GeminiEmbeddingGenerator(api_key="AIzaTestCacheKey_0001")
+    call_count = 0
+
+    class _FakeModels:
+        def embed_content(self, model, contents):
+            nonlocal call_count
+            call_count += 1
+            return SimpleNamespace(embeddings=[SimpleNamespace(values=[0.25, 0.75])])
+
+    monkeypatch.setattr(gen, "_get_client", lambda: SimpleNamespace(models=_FakeModels()))
+
+    v1 = gen.embed_text("What is normalization?")
+    v2 = gen.embed_text("What is normalization?")
+    assert v1 == [0.25, 0.75]
+    assert v2 == [0.25, 0.75]
+    assert call_count == 1
+
+
+def test_provider_telemetry_parallel_and_ttl_cached(monkeypatch):
+    import threading
+    from models.ai_provider import AIProviderManager, GeminiProvider, OpenAIProvider
+
+    monkeypatch.setenv("GEMINI_API_KEY", "test_gemini_parallel_key")
+    monkeypatch.setenv("OPENAI_API_KEY", "test_openai_parallel_key")
+    mgr = AIProviderManager()
+    mgr.invalidate_telemetry_cache()
+    assert mgr._telemetry_ttl_seconds == 120.0
+
+    barrier = threading.Barrier(2, timeout=2.0)
+    calls = {"gemini": 0, "openai": 0}
+
+    def fake_gemini_test(self):
+        calls["gemini"] += 1
+        barrier.wait()
+        return True, "SUCCESS"
+
+    def fake_openai_test(self):
+        calls["openai"] += 1
+        barrier.wait()
+        return True, "SUCCESS"
+
+    monkeypatch.setattr(GeminiProvider, "is_available", lambda self: True)
+    monkeypatch.setattr(OpenAIProvider, "is_available", lambda self: True)
+    monkeypatch.setattr(GeminiProvider, "test_connection", fake_gemini_test)
+    monkeypatch.setattr(OpenAIProvider, "test_connection", fake_openai_test)
+
+    first = mgr.get_telemetry()
+    assert first["gemini"]["connection"] == "SUCCESS"
+    assert first["openai"]["connection"] == "SUCCESS"
+    assert calls == {"gemini": 1, "openai": 1}
+
+    # Immediate repeat call must hit 120s cache without triggering remote checks again
+    second = mgr.get_telemetry()
+    assert second["active_provider"] == first["active_provider"]
+    assert calls == {"gemini": 1, "openai": 1}
+
 

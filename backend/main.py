@@ -4,6 +4,8 @@ Exposes full REST API with interactive OpenAPI documentation (/docs).
 from __future__ import annotations
 
 import json
+import os
+import threading
 from typing import Optional, List, Dict, Any
 from datetime import datetime, timezone
 from pathlib import Path
@@ -69,6 +71,23 @@ app = FastAPI(
     docs_url="/docs",
     redoc_url="/redoc"
 )
+
+
+@app.on_event("startup")
+def _warmup_ai_provider_telemetry() -> None:
+    """Pre-warm provider TLS pools and telemetry cache without delaying port bind."""
+    if os.getenv("PYTEST_CURRENT_TEST"):
+        return
+
+    def _run_warmup() -> None:
+        try:
+            from models.ai_provider import AIProviderManager
+            AIProviderManager().get_telemetry()
+            logger.info("Background startup provider telemetry warmup completed.")
+        except Exception as exc:
+            logger.warning(f"Startup provider telemetry warmup skipped: {exc}")
+
+    threading.Thread(target=_run_warmup, name="provider-warmup", daemon=True).start()
 
 # CORS Middleware with strict origin allowlist, regex support, and max-age caching
 app.add_middleware(

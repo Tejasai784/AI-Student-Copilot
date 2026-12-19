@@ -1,9 +1,18 @@
+import hashlib
 import math
+import os
 import re
+import threading
+from collections import OrderedDict
 import numpy as np
-from typing import List, Optional
+from typing import Dict, List, Optional, Tuple
 from backend.config import settings
 from backend.logging_config import logger
+
+
+_EMBED_QUERY_CACHE: "OrderedDict[Tuple[str, str, str, str], List[float]]" = OrderedDict()
+_EMBED_CACHE_LOCK = threading.Lock()
+_EMBED_CACHE_MAX_SIZE = 256
 
 class EmbeddingGenerator:
     """Base interface for embedding generators."""
@@ -103,9 +112,14 @@ class GeminiEmbeddingGenerator(EmbeddingGenerator):
 
     def _get_client(self):
         if self._client is None:
-            from google import genai
-            self._client = genai.Client(api_key=self.api_key)
+            from models.ai_provider import get_pooled_genai_client
+            self._client = get_pooled_genai_client(self.api_key)
         return self._client
+
+    @classmethod
+    def clear_cache(cls) -> None:
+        with _EMBED_CACHE_LOCK:
+            _EMBED_QUERY_CACHE.clear()
 
     @staticmethod
     def _extract_values(item) -> Optional[List[float]]:
@@ -120,6 +134,15 @@ class GeminiEmbeddingGenerator(EmbeddingGenerator):
         clean = (text or "").strip()
         if not clean:
             return self._fallback.embed_text(text)
+
+        key_sig = hashlib.sha256((self.api_key or "").encode("utf-8")).hexdigest()[:12]
+        cache_key = (key_sig, self.model, os.getenv("PYTEST_CURRENT_TEST", ""), clean)
+        with _EMBED_CACHE_LOCK:
+            cached = _EMBED_QUERY_CACHE.get(cache_key)
+            if cached is not None:
+                _EMBED_QUERY_CACHE.move_to_end(cache_key)
+                return list(cached)
+
         try:
             client = self._get_client()
             response = client.models.embed_content(
@@ -130,11 +153,19 @@ class GeminiEmbeddingGenerator(EmbeddingGenerator):
             if embeddings and len(embeddings) > 0:
                 vec = self._extract_values(embeddings[0])
                 if vec:
+                    with _EMBED_CACHE_LOCK:
+                        _EMBED_QUERY_CACHE[cache_key] = list(vec)
+                        if len(_EMBED_QUERY_CACHE) > _EMBED_CACHE_MAX_SIZE:
+                            _EMBED_QUERY_CACHE.popitem(last=False)
                     return vec
             single = getattr(response, "embedding", None)
             if single is not None:
                 vec = self._extract_values(single)
                 if vec:
+                    with _EMBED_CACHE_LOCK:
+                        _EMBED_QUERY_CACHE[cache_key] = list(vec)
+                        if len(_EMBED_QUERY_CACHE) > _EMBED_CACHE_MAX_SIZE:
+                            _EMBED_QUERY_CACHE.popitem(last=False)
                     return vec
         except Exception as e:
             logger.warning(f"Gemini embed_text failed ({e}); falling back to local embeddings.")

@@ -520,7 +520,7 @@ export const SettingsView: React.FC = () => {
                     type="text"
                     value={geminiModelInput}
                     onChange={(e) => setGeminiModelInput(e.target.value)}
-                    placeholder="gemini-3.5-flash"
+                    placeholder="gemini-3.5-flash-lite"
                     className="flex-1 px-3 py-2 rounded-lg border border-border bg-canvas text-ink text-xs font-mono focus:outline-none focus:border-focus"
                   />
                   <button

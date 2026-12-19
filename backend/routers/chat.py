@@ -378,7 +378,6 @@ async def _stream_chat_events(
                         "event": "token",
                         "data": json.dumps({"text": token_text})
                     }
-                    await asyncio.sleep(0.005)
                 elif itype == "provider_switch":
                     # Clear partial text so fallback starts clean without splicing
                     full_answer = ""

@@ -12,11 +12,91 @@ import os
 import re
 import time
 import threading
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
 from typing import Optional, Tuple, Dict, Any, List, Generator
 
 from backend.config import settings
 from backend.logging_config import logger
+
+
+# ============================================================================
+# Keep-Alive SDK Client Pools (eliminate repeated TCP/TLS handshakes)
+# ============================================================================
+
+_GENAI_CLIENTS: Dict[Tuple[str, int], Any] = {}
+_GENAI_CLIENTS_LOCK = threading.Lock()
+_OPENAI_CLIENTS: Dict[str, Any] = {}
+_OPENAI_CLIENTS_LOCK = threading.Lock()
+_MODEL_COOLDOWN_UNTIL: Dict[Tuple[str, str], float] = {}
+_MODEL_COOLDOWN_LOCK = threading.Lock()
+
+
+def _order_models_with_cooldown(models: List[str]) -> List[str]:
+    """Moves models currently in 503/504 cooldown to the back so active models answer fast."""
+    test_scope = os.getenv("PYTEST_CURRENT_TEST", "")
+    now = time.time()
+    healthy: List[str] = []
+    cooling: List[str] = []
+    with _MODEL_COOLDOWN_LOCK:
+        for m in models:
+            until = _MODEL_COOLDOWN_UNTIL.get((test_scope, m), 0.0)
+            if until > now:
+                cooling.append(m)
+            else:
+                healthy.append(m)
+    return healthy + cooling if healthy else models
+
+
+def _mark_model_cooldown(model_name: str, seconds: float = 120.0) -> None:
+    test_scope = os.getenv("PYTEST_CURRENT_TEST", "")
+    with _MODEL_COOLDOWN_LOCK:
+        _MODEL_COOLDOWN_UNTIL[(test_scope, model_name)] = time.time() + seconds
+
+
+def get_pooled_genai_client(api_key: str, timeout_ms: int = 15000):
+    """Returns a reusable keep-alive google.genai.Client per API key + timeout.
+
+    Bypassed when google.genai.Client is mocked so unit tests observe every call cleanly.
+    Sets an explicit HTTP deadline so stalled models fail over quickly instead of hanging ~60s.
+    """
+    from google import genai
+    from google.genai import types
+
+    if not isinstance(genai.Client, type):
+        return genai.Client(api_key=api_key)
+
+    http_opts = types.HttpOptions(timeout=timeout_ms)
+    if os.getenv("PYTEST_CURRENT_TEST"):
+        return genai.Client(api_key=api_key, http_options=http_opts)
+
+    cache_key = (api_key, timeout_ms)
+    with _GENAI_CLIENTS_LOCK:
+        client = _GENAI_CLIENTS.get(cache_key)
+        if client is None:
+            if len(_GENAI_CLIENTS) >= 8:
+                _GENAI_CLIENTS.clear()
+            client = genai.Client(api_key=api_key, http_options=http_opts)
+            _GENAI_CLIENTS[cache_key] = client
+        return client
+
+
+def get_pooled_openai_client(api_key: str, timeout: float = 15.0):
+    """Returns a reusable keep-alive OpenAI client per API key + timeout."""
+    from openai import OpenAI
+
+    if os.getenv("PYTEST_CURRENT_TEST") or not isinstance(OpenAI, type):
+        return OpenAI(api_key=api_key)
+
+    cache_key = f"{api_key}:{timeout}"
+    with _OPENAI_CLIENTS_LOCK:
+        client = _OPENAI_CLIENTS.get(cache_key)
+        if client is None:
+            if len(_OPENAI_CLIENTS) >= 8:
+                _OPENAI_CLIENTS.clear()
+            client = OpenAI(api_key=api_key, timeout=timeout)
+            _OPENAI_CLIENTS[cache_key] = client
+        return client
 
 
 # ============================================================================
@@ -122,12 +202,11 @@ class GeminiProvider(BaseAIProvider):
         return f"Gemini ({self.model})"
 
     def test_connection(self) -> Tuple[bool, str]:
-        """Safe minimal connectivity test without printing or leaking the key."""
+        """Safe minimal connectivity test using pooled keep-alive client."""
         if not self.is_available():
             return False, "FAILED: GEMINI_API_KEY or GOOGLE_API_KEY is missing"
         try:
-            from google import genai
-            client = genai.Client(api_key=self.api_key)
+            client = get_pooled_genai_client(self.api_key)
             client.models.get(model=self.model)
             return True, "SUCCESS"
         except Exception as exc:
@@ -149,18 +228,22 @@ class GeminiProvider(BaseAIProvider):
         from google import genai
         from google.genai import types
 
-        # Chain: primary model followed by configured fallback models (Amendment 1)
-        models_to_try = [self.model]
+        # Chain: primary model followed by configured fallback models (cooldown-aware)
+        raw_models = [self.model]
         for fb_model in self.fallback_models:
-            if fb_model and fb_model not in models_to_try:
-                models_to_try.append(fb_model)
+            if fb_model and fb_model not in raw_models:
+                raw_models.append(fb_model)
+        models_to_try = _order_models_with_cooldown(raw_models)
 
         last_error = None
-        for current_model in models_to_try:
-            max_attempts = 3
+        for idx, current_model in enumerate(models_to_try):
+            has_more_fallbacks = idx < (len(models_to_try) - 1)
+            # Fail fast across fallback models instead of blocking 6s before switching;
+            # only retry briefly on the final model.
+            max_attempts = 1 if has_more_fallbacks else 2
             for attempt in range(1, max_attempts + 1):
                 try:
-                    client = genai.Client(api_key=self.api_key)
+                    client = get_pooled_genai_client(self.api_key)
                     config_args: Dict[str, Any] = {
                         "temperature": temperature,
                         "max_output_tokens": max_tokens,
@@ -179,7 +262,11 @@ class GeminiProvider(BaseAIProvider):
                     err_lower = raw_err.lower()
                     is_transient = any(
                         ind in err_lower
-                        for ind in ["503", "unavailable", "overloaded", "temporarily unavailable", "resourceexhausted", "429"]
+                        for ind in [
+                            "503", "504", "deadline_exceeded", "deadline",
+                            "unavailable", "overloaded", "temporarily unavailable",
+                            "resourceexhausted", "429", "timed out", "timeout",
+                        ]
                     )
                     is_auth_error = any(
                         ind in err_lower
@@ -191,16 +278,18 @@ class GeminiProvider(BaseAIProvider):
                         logger.error(f"Gemini authentication error: {sanitized}")
                         raise RuntimeError(f"Gemini API error: {sanitized}") from None
 
+                    if is_transient:
+                        _mark_model_cooldown(current_model, seconds=120.0)
                     last_error = exc
                     if is_transient and attempt < max_attempts:
-                        sleep_sec = 2 if attempt == 1 else 4
+                        sleep_sec = 0.6
                         logger.warning(
                             f"Gemini model {current_model} transient error (attempt {attempt}/{max_attempts}): {raw_err}. "
                             f"Retrying in {sleep_sec}s..."
                         )
                         time.sleep(sleep_sec)
                         continue
-                    break  # Break retry loop for this model, try next fallback model
+                    break  # Move immediately to next fallback model
 
             logger.warning(f"Gemini model {current_model} exhausted retries. Attempting alternate model...")
 
@@ -223,10 +312,14 @@ class GeminiProvider(BaseAIProvider):
         from google import genai
         from google.genai import types
 
-        models_to_try = [self.model] + [m for m in self.fallback_models if m != self.model]
+        raw_models = [self.model]
+        for fb_model in self.fallback_models:
+            if fb_model and fb_model not in raw_models:
+                raw_models.append(fb_model)
+        models_to_try = _order_models_with_cooldown(raw_models)
+        client = get_pooled_genai_client(self.api_key)
         for current_model in models_to_try:
             try:
-                client = genai.Client(api_key=self.api_key)
                 config_args: Dict[str, Any] = {
                     "temperature": temperature,
                     "max_output_tokens": max_tokens,
@@ -244,6 +337,12 @@ class GeminiProvider(BaseAIProvider):
                         yield chunk.text
                 return
             except Exception as exc:
+                err_low = str(exc).lower()
+                if any(
+                    ind in err_low
+                    for ind in ("503", "504", "deadline", "unavailable", "overloaded", "429", "timeout")
+                ):
+                    _mark_model_cooldown(current_model, seconds=120.0)
                 logger.warning(f"Gemini streaming failed on {current_model}: {exc}. Trying fallback...")
                 continue
 
@@ -275,8 +374,7 @@ class OpenAIProvider(BaseAIProvider):
         if not self.is_available():
             return False, "NOT CONFIGURED: OPENAI_API_KEY is not set."
         try:
-            from openai import OpenAI
-            client = OpenAI(api_key=self.api_key)
+            client = get_pooled_openai_client(self.api_key, timeout=6.0)
             client.models.retrieve(self.model)
             return True, "SUCCESS"
         except Exception as exc:
@@ -566,7 +664,7 @@ class AIProviderManager:
         self.gemini_circuit = CircuitBreaker(failure_threshold=3, cooldown_seconds=30.0)
         self.openai_circuit = CircuitBreaker(failure_threshold=3, cooldown_seconds=30.0)
         self._telemetry_cache: Optional[Tuple[Tuple[Any, ...], float, Dict[str, Any]]] = None
-        self._telemetry_ttl_seconds = 20.0
+        self._telemetry_ttl_seconds = 120.0
 
     def invalidate_telemetry_cache(self) -> None:
         with self._lock:
@@ -775,8 +873,15 @@ class AIProviderManager:
                     cached["timestamp"] = datetime.now(timezone.utc).isoformat()
                     return cached
 
-        gemini_ok, gemini_msg = gemini.test_connection() if gemini.is_available() else (False, "Not configured")
-        openai_ok, openai_msg = openai_p.test_connection() if openai_p.is_available() else (False, "Not configured")
+        if gemini.is_available() and openai_p.is_available():
+            with ThreadPoolExecutor(max_workers=2) as pool:
+                g_fut = pool.submit(gemini.test_connection)
+                o_fut = pool.submit(openai_p.test_connection)
+                gemini_ok, gemini_msg = g_fut.result()
+                openai_ok, openai_msg = o_fut.result()
+        else:
+            gemini_ok, gemini_msg = gemini.test_connection() if gemini.is_available() else (False, "Not configured")
+            openai_ok, openai_msg = openai_p.test_connection() if openai_p.is_available() else (False, "Not configured")
 
         active = self.get_active_provider()
 

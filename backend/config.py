@@ -119,8 +119,8 @@ class Settings:
 
     @property
     def GEMINI_MODEL(self) -> str:
-        """Currently supported GA Gemini model."""
-        return (os.getenv("GEMINI_MODEL") or os.getenv("AI_MODEL") or "gemini-3.5-flash").strip()
+        """Currently supported low-latency GA Gemini model."""
+        return (os.getenv("GEMINI_MODEL") or os.getenv("AI_MODEL") or "gemini-3.5-flash-lite").strip()
 
     @property
     def OPENAI_API_KEY(self) -> str:
@@ -241,7 +241,10 @@ class Settings:
 
     @property
     def GEMINI_FALLBACK_MODELS(self) -> list[str]:
-        raw = os.getenv("GEMINI_FALLBACK_MODELS", "gemini-3.5-flash-lite,gemini-3.8-flash")
+        raw = os.getenv(
+            "GEMINI_FALLBACK_MODELS",
+            "gemini-flash-lite-latest,gemini-3.1-flash-lite,gemini-3-flash-preview,gemini-3.5-flash",
+        )
         return [m.strip() for m in raw.split(",") if m.strip()]
 
     def reload(self) -> None:
