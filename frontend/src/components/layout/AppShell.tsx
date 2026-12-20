@@ -1,4 +1,6 @@
 import React, { useState, useEffect } from 'react';
+import { motion, AnimatePresence } from 'framer-motion';
+import * as Dialog from '@radix-ui/react-dialog';
 import {
   LayoutDashboard,
   MessageSquare,
@@ -24,11 +26,13 @@ import {
   Sparkles,
   LogIn,
   LogOut,
+  X,
 } from 'lucide-react';
 import { useTheme } from '../../context/ThemeContext';
 import { api } from '../../lib/api';
 import { AuthUser, StudentProfile } from '../../types';
 import { AuthModal } from '../auth/AuthModal';
+import { RadixTooltip, EASE_OUT_EXPO } from '../ui/Primitives';
 
 export type NavTab =
   | 'dashboard'
@@ -47,6 +51,25 @@ export type NavTab =
   | 'agents'
   | 'settings'
   | 'diagnostics';
+
+const TAB_TITLES: Record<NavTab, string> = {
+  dashboard: 'Today Dashboard',
+  chat: 'AI Academic Tutor',
+  knowledge: 'Knowledge Base',
+  materials: 'Course Materials',
+  syllabus: 'Syllabus & Topics',
+  quizzes: 'Practice Quizzes',
+  mock_exams: 'Mock Exams',
+  planner: 'Study Planner',
+  goals: 'Goals & Tasks',
+  weaknesses: 'Weak Topics',
+  analytics: 'Progress Analytics',
+  reports: 'Readiness Reports',
+  memory: 'Personalization',
+  agents: 'Agent Traces',
+  settings: 'Settings',
+  diagnostics: 'Diagnostics',
+};
 
 interface AppShellProps {
   currentTab: NavTab;
@@ -142,9 +165,10 @@ export const AppShell: React.FC<AppShellProps> = ({ currentTab, onSelectTab, chi
   const studentYear = profile?.year
     ? profile.year.replace(/\byear\b/i, 'Year')
     : 'Academic Workspace';
-  const studentSubtext = authUser && authUser.id !== 1
-    ? `@${authUser.username} · ${studentBranchOrCourse}`
-    : `${studentBranchOrCourse} · ${studentYear}`;
+  const studentSubtext =
+    authUser && authUser.id !== 1
+      ? `@${authUser.username} · ${studentBranchOrCourse}`
+      : `${studentBranchOrCourse} · ${studentYear}`;
 
   const navGroups = [
     {
@@ -185,46 +209,64 @@ export const AppShell: React.FC<AppShellProps> = ({ currentTab, onSelectTab, chi
     },
   ];
 
+  const isOffline = providerInfo.includes('Offline');
+
   return (
-    <div className="flex h-[100dvh] w-full bg-canvas text-ink overflow-hidden font-sans">
-      {/* Sidebar Desktop */}
-      <aside
-        className={`hidden md:flex flex-col border-r border-border bg-surface transition-all duration-200 z-20 ${
-          collapsed ? 'w-20' : 'w-64'
-        }`}
+    <div className="flex h-[100dvh] w-full bg-canvas ambient-canvas text-ink overflow-hidden font-sans">
+      {/* Desktop Linear/Glass Sidebar */}
+      <motion.aside
+        animate={{ width: collapsed ? 76 : 248 }}
+        transition={{ duration: 0.24, ease: EASE_OUT_EXPO }}
+        className="hidden md:flex flex-col border-r glass-surface z-20 flex-shrink-0 overflow-hidden"
       >
         {/* Brand Header */}
-        <div className="flex items-center justify-between px-4 h-16 border-b border-border">
-          <div className="flex items-center gap-3 overflow-hidden">
-            <div className="h-9 w-9 rounded-lg bg-focus flex items-center justify-center text-white font-heading font-bold text-lg shadow-sm flex-shrink-0">
-              🎓
-            </div>
-            {!collapsed && (
-              <div className="leading-tight">
-                <span className="font-heading font-bold text-base text-ink block tracking-tight">
-                  ASIP V2.0
-                </span>
-                <span className="text-[11px] text-ink-muted block font-medium">
-                  Autonomous Copilot
-                </span>
-              </div>
-            )}
-          </div>
+        <div className="flex items-center justify-between px-3.5 h-16 border-b border-border/80 flex-shrink-0">
           <button
-            onClick={() => setCollapsed(!collapsed)}
-            aria-label={collapsed ? 'Expand sidebar' : 'Collapse sidebar'}
-            className="p-1.5 rounded-lg text-ink-muted hover:text-ink hover:bg-surface-muted transition-colors"
+            type="button"
+            onClick={() => onSelectTab('dashboard')}
+            className="flex items-center gap-2.5 overflow-hidden text-left group"
           >
-            {collapsed ? <ChevronRight size={18} /> : <ChevronLeft size={18} />}
+            <div className="h-9 w-9 rounded-xl bg-gradient-to-br from-focus to-indigo-500 flex items-center justify-center text-white shadow-sm flex-shrink-0 ring-1 ring-white/15">
+              <Sparkles size={17} />
+            </div>
+            <AnimatePresence initial={false}>
+              {!collapsed && (
+                <motion.div
+                  initial={{ opacity: 0, x: -6 }}
+                  animate={{ opacity: 1, x: 0 }}
+                  exit={{ opacity: 0, x: -6 }}
+                  transition={{ duration: 0.16 }}
+                  className="leading-tight whitespace-nowrap"
+                >
+                  <span className="font-heading font-bold text-[15px] text-ink block tracking-tight">
+                    ASIP V2.0
+                  </span>
+                  <span className="text-[10px] text-ink-muted block font-medium tracking-wide uppercase">
+                    Student Copilot
+                  </span>
+                </motion.div>
+              )}
+            </AnimatePresence>
           </button>
+
+          <RadixTooltip content={collapsed ? 'Expand sidebar' : 'Collapse sidebar'} side="right">
+            <button
+              type="button"
+              onClick={() => setCollapsed(!collapsed)}
+              aria-label={collapsed ? 'Expand sidebar' : 'Collapse sidebar'}
+              className="p-1.5 rounded-lg text-ink-muted hover:text-ink hover:bg-surface-muted/80 transition-colors flex-shrink-0"
+            >
+              {collapsed ? <ChevronRight size={15} /> : <ChevronLeft size={15} />}
+            </button>
+          </RadixTooltip>
         </div>
 
-        {/* Nav Items List */}
-        <div className="flex-1 overflow-y-auto px-3 py-4 space-y-6">
+        {/* Nav Items with Linear active pill layoutId */}
+        <nav className="flex-1 overflow-y-auto px-2.5 py-4 space-y-5" aria-label="Main navigation">
           {navGroups.map((group) => (
-            <div key={group.label} className="space-y-1">
+            <div key={group.label} className="space-y-0.5">
               {!collapsed && (
-                <div className="px-3 text-[11px] font-semibold tracking-wider text-ink-muted/80 uppercase font-sans mb-1.5">
+                <div className="px-3 text-[10px] font-semibold tracking-[0.12em] text-ink-muted/70 uppercase font-mono mb-1.5">
                   {group.label}
                 </div>
               )}
@@ -232,35 +274,58 @@ export const AppShell: React.FC<AppShellProps> = ({ currentTab, onSelectTab, chi
                 const Icon = item.icon;
                 const isActive = currentTab === item.id;
                 return (
-                  <button
+                  <RadixTooltip
                     key={item.id}
-                    onClick={() => onSelectTab(item.id as NavTab)}
-                    title={collapsed ? item.label : undefined}
-                    className={`w-full flex items-center gap-3 px-3 py-2 rounded-lg text-sm font-medium transition-colors ${
-                      isActive
-                        ? 'bg-focus text-white shadow-sm'
-                        : 'text-ink-muted hover:text-ink hover:bg-surface-muted'
-                    } ${collapsed ? 'justify-center' : ''}`}
+                    content={item.label}
+                    side="right"
+                    disabled={!collapsed}
                   >
-                    <Icon size={18} className={isActive ? 'text-white' : 'text-ink-muted'} />
-                    {!collapsed && <span className="truncate">{item.label}</span>}
-                  </button>
+                    <button
+                      type="button"
+                      onClick={() => onSelectTab(item.id as NavTab)}
+                      className={`relative w-full flex items-center gap-2.5 px-3 py-2 rounded-xl text-[13px] font-medium transition-colors focus:outline-none focus-visible:ring-1 focus-visible:ring-focus ${
+                        isActive
+                          ? 'text-ink'
+                          : 'text-ink-muted hover:text-ink hover:bg-surface-muted/50'
+                      } ${collapsed ? 'justify-center px-0' : ''}`}
+                    >
+                      {isActive && (
+                        <motion.span
+                          layoutId="sidebarActivePill"
+                          transition={{ type: 'spring', stiffness: 420, damping: 34 }}
+                          className="absolute inset-0 rounded-xl bg-focus/12 dark:bg-focus/15 border border-focus/25 shadow-[inset_0_1px_0_rgba(255,255,255,0.06)]"
+                        />
+                      )}
+                      {isActive && !collapsed && (
+                        <span className="absolute left-0 top-2 bottom-2 w-0.5 rounded-full bg-focus" />
+                      )}
+                      <Icon
+                        size={16}
+                        className={`relative z-10 flex-shrink-0 ${
+                          isActive ? 'text-focus' : 'text-ink-muted'
+                        }`}
+                      />
+                      {!collapsed && (
+                        <span className="relative z-10 truncate">{item.label}</span>
+                      )}
+                    </button>
+                  </RadixTooltip>
                 );
               })}
             </div>
           ))}
-        </div>
+        </nav>
 
-        {/* User Pill Footer & Multi-Student Account Controls */}
-        <div className="p-3 border-t border-border bg-surface-muted/40 space-y-2">
-          <div className={`flex items-center gap-3 ${collapsed ? 'justify-center' : ''}`}>
-            <div className="h-8 w-8 rounded-full bg-focus/15 text-focus font-heading font-bold text-xs flex items-center justify-center flex-shrink-0">
+        {/* User Footer */}
+        <div className="p-3 border-t border-border/80 bg-surface-muted/25 space-y-2 flex-shrink-0">
+          <div className={`flex items-center gap-2.5 ${collapsed ? 'justify-center' : ''}`}>
+            <div className="h-8 w-8 rounded-full bg-gradient-to-br from-focus/20 to-indigo-500/20 border border-focus/30 text-focus font-heading font-bold text-xs flex items-center justify-center flex-shrink-0">
               {studentInitials}
             </div>
             {!collapsed && (
               <div className="overflow-hidden flex-1">
                 <p className="text-xs font-semibold text-ink truncate">{studentName}</p>
-                <p className="text-[11px] text-ink-muted truncate">{studentSubtext}</p>
+                <p className="text-[10px] text-ink-muted truncate font-mono">{studentSubtext}</p>
               </div>
             )}
           </div>
@@ -269,59 +334,97 @@ export const AppShell: React.FC<AppShellProps> = ({ currentTab, onSelectTab, chi
               <button
                 type="button"
                 onClick={() => setAuthModalOpen(true)}
-                className="flex-1 py-1.5 px-2.5 rounded-lg border border-border bg-surface hover:bg-surface-muted text-[11px] font-semibold text-ink flex items-center justify-center gap-1.5 transition-colors"
+                className="flex-1 py-1.5 px-2.5 rounded-lg border border-border bg-surface/80 hover:bg-surface-muted text-[11px] font-medium text-ink flex items-center justify-center gap-1.5 transition-colors"
               >
                 <LogIn size={12} className="text-focus" />
                 <span>{authUser && authUser.id !== 1 ? 'Switch Student' : 'Sign In / Register'}</span>
               </button>
               {authUser && authUser.id !== 1 && (
-                <button
-                  type="button"
-                  onClick={() => void api.logoutAccount()}
-                  title="Sign out to default workspace"
-                  className="p-1.5 rounded-lg border border-border bg-surface hover:bg-weak-rose/10 text-ink-muted hover:text-weak-rose transition-colors"
-                >
-                  <LogOut size={13} />
-                </button>
+                <RadixTooltip content="Sign out to default workspace" side="top">
+                  <button
+                    type="button"
+                    onClick={() => void api.logoutAccount()}
+                    className="p-1.5 rounded-lg border border-border bg-surface/80 hover:bg-weak-rose/10 text-ink-muted hover:text-weak-rose transition-colors"
+                    aria-label="Sign out"
+                  >
+                    <LogOut size={13} />
+                  </button>
+                </RadixTooltip>
               )}
             </div>
           )}
         </div>
-      </aside>
+      </motion.aside>
 
       {/* Main Content Area */}
       <div className="flex-1 flex flex-col min-w-0 h-full overflow-hidden">
-        {/* Top Navigation Bar */}
-        <header className="h-16 border-b border-border bg-surface px-4 md:px-8 flex items-center justify-between z-10 flex-shrink-0">
-          <div className="flex items-center gap-3">
-            <button
-              onClick={() => setMobileMenuOpen(true)}
-              className="md:hidden p-2 rounded-lg text-ink-muted hover:text-ink hover:bg-surface-muted"
-            >
-              <Menu size={20} />
-            </button>
-            <h1 className="font-heading font-bold text-lg md:text-xl text-ink capitalize tracking-tight">
-              {currentTab.replace('_', ' ')}
-            </h1>
-          </div>
-
-          <div className="flex items-center gap-3">
-            {/* Provider indicator badge (clickable to open Settings) */}
+        {/* Minimal Linear/Glass Top Header */}
+        <header className="h-16 border-b glass-surface-strong px-4 md:px-6 flex items-center justify-between gap-3 z-10 flex-shrink-0">
+          <div className="flex items-center gap-3 min-w-0">
             <button
               type="button"
-              onClick={() => onSelectTab('settings')}
-              title="View or configure AI provider connection in Settings"
-              className="hidden sm:flex items-center gap-2 px-3 py-1 rounded-full bg-surface-muted border border-border hover:border-focus/40 text-xs font-medium text-ink-muted transition-colors"
+              onClick={() => setMobileMenuOpen(true)}
+              className="md:hidden p-2 rounded-lg text-ink-muted hover:text-ink hover:bg-surface-muted"
+              aria-label="Open navigation menu"
             >
-              <span className={`h-2 w-2 rounded-full ${providerInfo.includes('Offline') ? 'bg-weak' : 'bg-good'}`} />
-              <span className="truncate max-w-[180px]">{providerInfo}</span>
+              <Menu size={19} />
             </button>
+            <h1 className="font-heading font-semibold text-base md:text-lg text-ink tracking-tight truncate">
+              {TAB_TITLES[currentTab] || currentTab.replace('_', ' ')}
+            </h1>
 
-            {/* Student Account quick button in header */}
+            {/* Segmented Quick Switcher (Bento/Linear feel) */}
+            <div className="hidden lg:flex items-center ml-4 p-0.5 rounded-xl border border-border bg-surface-muted/50">
+              {([
+                { id: 'dashboard', label: 'Today Dashboard' },
+                { id: 'chat', label: 'AI Academic Tutor' },
+              ] as const).map((tab) => {
+                const active = currentTab === tab.id;
+                return (
+                  <button
+                    key={tab.id}
+                    type="button"
+                    onClick={() => onSelectTab(tab.id)}
+                    className={`relative px-3 py-1 rounded-lg text-xs font-medium transition-colors ${
+                      active ? 'text-ink' : 'text-ink-muted hover:text-ink'
+                    }`}
+                  >
+                    {active && (
+                      <motion.span
+                        layoutId="headerSegment"
+                        transition={{ type: 'spring', stiffness: 450, damping: 35 }}
+                        className="absolute inset-0 rounded-lg bg-surface border border-border shadow-sm"
+                      />
+                    )}
+                    <span className="relative z-10">{tab.label}</span>
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+
+          <div className="flex items-center gap-2 md:gap-2.5 flex-shrink-0">
+            {/* Provider Status Pill */}
+            <RadixTooltip content="View or configure AI API keys & model" side="bottom">
+              <button
+                type="button"
+                onClick={() => onSelectTab('settings')}
+                className="hidden sm:flex items-center gap-2 px-3 py-1.5 rounded-full bg-surface/70 border border-border hover:border-focus/40 text-[11px] font-medium text-ink-muted hover:text-ink transition-colors"
+              >
+                <span
+                  className={`h-1.5 w-1.5 rounded-full ${
+                    isOffline ? 'bg-weak' : 'bg-good animate-pulse'
+                  }`}
+                />
+                <span className="truncate max-w-[180px] font-mono">{providerInfo}</span>
+              </button>
+            </RadixTooltip>
+
+            {/* Student Account button */}
             <button
               type="button"
               onClick={() => setAuthModalOpen(true)}
-              className="flex items-center gap-1.5 px-2.5 sm:px-3 py-1.5 rounded-lg border border-border bg-surface hover:bg-surface-muted text-xs font-semibold text-ink transition-colors"
+              className="flex items-center gap-1.5 px-2.5 sm:px-3 py-1.5 rounded-lg border border-border bg-surface/70 hover:bg-surface-muted text-xs font-medium text-ink transition-colors"
             >
               <LogIn size={13} className="text-focus" />
               <span className="max-w-[96px] sm:max-w-none truncate">
@@ -329,75 +432,103 @@ export const AppShell: React.FC<AppShellProps> = ({ currentTab, onSelectTab, chi
               </span>
             </button>
 
-            {/* Quick Ask Tutor shortcut */}
+            {/* Quick Ask AI Tutor button on mobile/non-chat views */}
             {currentTab !== 'chat' && (
               <button
+                type="button"
                 onClick={() => onSelectTab('chat')}
-                className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-focus/10 text-focus hover:bg-focus/15 text-xs font-semibold transition-colors"
+                className="lg:hidden flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-focus/12 text-focus border border-focus/25 hover:bg-focus/20 text-xs font-semibold transition-colors"
               >
-                <Sparkles size={14} />
-                <span>Ask AI Tutor</span>
+                <Sparkles size={13} />
+                <span className="hidden sm:inline">Ask AI Tutor</span>
               </button>
             )}
 
             {/* Theme Toggle */}
-            <button
-              onClick={toggleTheme}
-              aria-label="Toggle light or dark theme"
-              className="p-2 rounded-lg text-ink-muted hover:text-ink hover:bg-surface-muted transition-colors border border-transparent hover:border-border"
-            >
-              {theme === 'dark' ? <Sun size={18} className="text-spark" /> : <Moon size={18} />}
-            </button>
+            <RadixTooltip content={theme === 'dark' ? 'Switch to light mode' : 'Switch to dark mode'} side="bottom">
+              <button
+                type="button"
+                onClick={toggleTheme}
+                aria-label="Toggle light or dark theme"
+                className="p-2 rounded-lg text-ink-muted hover:text-ink hover:bg-surface-muted/80 transition-colors border border-transparent hover:border-border"
+              >
+                {theme === 'dark' ? <Sun size={16} className="text-spark" /> : <Moon size={16} />}
+              </button>
+            </RadixTooltip>
           </div>
         </header>
 
-        {/* Content Body */}
-        <main className="flex-1 overflow-y-auto bg-canvas">
+        {/* Scrollable / Full-height Content Body */}
+        <main className={`flex-1 bg-transparent ${currentTab === 'chat' ? 'overflow-hidden' : 'overflow-y-auto'}`}>
           {children}
         </main>
       </div>
 
-      {/* Mobile Drawer Menu */}
-      {mobileMenuOpen && (
-        <div className="fixed inset-0 z-50 flex md:hidden bg-ink/40 backdrop-blur-sm">
-          <div className="w-72 bg-surface h-full flex flex-col p-4 shadow-xl border-r border-border">
-            <div className="flex items-center justify-between pb-4 border-b border-border">
-              <span className="font-heading font-bold text-lg">🎓 ASIP V2.0</span>
-              <button
-                onClick={() => setMobileMenuOpen(false)}
-                className="p-1 rounded text-ink-muted hover:text-ink"
-              >
-                ✕
-              </button>
+      {/* Accessible Radix UI Mobile Drawer */}
+      <Dialog.Root open={mobileMenuOpen} onOpenChange={setMobileMenuOpen}>
+        <Dialog.Portal>
+          <Dialog.Overlay className="fixed inset-0 z-50 bg-black/50 backdrop-blur-sm md:hidden" />
+          <Dialog.Content className="fixed inset-y-0 left-0 z-50 w-72 max-w-[82vw] glass-surface-strong border-r border-border flex flex-col p-4 shadow-2xl md:hidden focus:outline-none">
+            <div className="flex items-center justify-between pb-4 border-b border-border/80">
+              <div className="flex items-center gap-2.5">
+                <div className="h-8 w-8 rounded-xl bg-gradient-to-br from-focus to-indigo-500 flex items-center justify-center text-white">
+                  <Sparkles size={15} />
+                </div>
+                <Dialog.Title className="font-heading font-bold text-base text-ink">
+                  ASIP V2.0
+                </Dialog.Title>
+              </div>
+              <Dialog.Close asChild>
+                <button
+                  type="button"
+                  aria-label="Close navigation menu"
+                  className="p-1.5 rounded-lg text-ink-muted hover:text-ink hover:bg-surface-muted"
+                >
+                  <X size={16} />
+                </button>
+              </Dialog.Close>
             </div>
             <div className="flex-1 overflow-y-auto py-4 space-y-4">
               {navGroups.map((group) => (
                 <div key={group.label}>
-                  <p className="text-[11px] font-semibold text-ink-muted uppercase tracking-wider mb-2">
+                  <p className="text-[10px] font-mono font-semibold text-ink-muted/70 uppercase tracking-[0.12em] px-2 mb-1.5">
                     {group.label}
                   </p>
-                  {group.items.map((item) => (
-                    <button
-                      key={item.id}
-                      onClick={() => {
-                        onSelectTab(item.id as NavTab);
-                        setMobileMenuOpen(false);
-                      }}
-                      className={`w-full flex items-center gap-3 px-3 py-2 rounded-lg text-sm mb-1 ${
-                        currentTab === item.id ? 'bg-focus text-white font-semibold' : 'text-ink-muted hover:bg-surface-muted'
-                      }`}
-                    >
-                      <item.icon size={18} />
-                      <span>{item.label}</span>
-                    </button>
-                  ))}
+                  <div className="space-y-0.5">
+                    {group.items.map((item) => {
+                      const active = currentTab === item.id;
+                      return (
+                        <button
+                          key={item.id}
+                          type="button"
+                          onClick={() => {
+                            onSelectTab(item.id as NavTab);
+                            setMobileMenuOpen(false);
+                          }}
+                          className={`w-full flex items-center gap-2.5 px-3 py-2 rounded-xl text-sm font-medium transition-colors ${
+                            active
+                              ? 'bg-focus/15 text-focus border border-focus/25'
+                              : 'text-ink-muted hover:bg-surface-muted hover:text-ink'
+                          }`}
+                        >
+                          <item.icon size={16} />
+                          <span>{item.label}</span>
+                        </button>
+                      );
+                    })}
+                  </div>
                 </div>
               ))}
             </div>
-          </div>
-          <div className="flex-1" onClick={() => setMobileMenuOpen(false)} />
-        </div>
-      )}
+            <div className="pt-3 border-t border-border/80 flex items-center justify-between text-[11px] font-mono text-ink-muted">
+              <span className="flex items-center gap-1.5 truncate">
+                <span className={`h-1.5 w-1.5 rounded-full ${isOffline ? 'bg-weak' : 'bg-good'}`} />
+                {providerInfo}
+              </span>
+            </div>
+          </Dialog.Content>
+        </Dialog.Portal>
+      </Dialog.Root>
 
       <AuthModal
         open={authModalOpen}

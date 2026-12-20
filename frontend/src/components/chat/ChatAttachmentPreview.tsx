@@ -1,4 +1,6 @@
 import React, { useEffect, useState } from 'react';
+import * as Dialog from '@radix-ui/react-dialog';
+import { motion } from 'framer-motion';
 import {
   FileText,
   Image as ImageIcon,
@@ -309,38 +311,43 @@ export const ImageLightboxModal: React.FC<{
   image: { url: string; title: string } | null;
   onClose: () => void;
 }> = ({ image, onClose }) => {
-  if (!image) return null;
-
   return (
-    <div
-      className="fixed inset-0 z-50 bg-black/75 backdrop-blur-sm flex items-center justify-center p-4"
-      onClick={onClose}
-      role="dialog"
-      aria-label={image.title}
-    >
-      <div
-        className="relative max-w-4xl max-h-[90vh] bg-surface border border-border rounded-2xl overflow-hidden shadow-2xl flex flex-col"
-        onClick={(e) => e.stopPropagation()}
-      >
-        <div className="flex items-center justify-between px-4 py-2.5 border-b border-border bg-surface">
-          <span className="text-xs font-semibold text-ink truncate max-w-md">{image.title}</span>
-          <button
-            type="button"
-            onClick={onClose}
-            className="p-1 rounded-lg text-ink-muted hover:text-ink hover:bg-surface-muted transition-colors"
-            aria-label="Close preview"
-          >
-            <X size={16} />
-          </button>
-        </div>
-        <div className="p-3 overflow-auto flex items-center justify-center bg-canvas">
-          <img
-            src={image.url}
-            alt={image.title}
-            className="max-h-[75vh] max-w-full rounded-lg object-contain"
-          />
-        </div>
-      </div>
-    </div>
+    <Dialog.Root open={Boolean(image)} onOpenChange={(open) => { if (!open) onClose(); }}>
+      <Dialog.Portal>
+        <Dialog.Overlay className="fixed inset-0 z-50 bg-black/70 backdrop-blur-sm" />
+        <Dialog.Content className="fixed inset-0 z-50 flex items-center justify-center p-4 pointer-events-none focus:outline-none">
+          {image && (
+            <motion.div
+              initial={{ opacity: 0, scale: 0.96 }}
+              animate={{ opacity: 1, scale: 1 }}
+              transition={{ duration: 0.18, ease: [0.22, 1, 0.36, 1] }}
+              className="pointer-events-auto relative max-w-4xl max-h-[90vh] glass-surface-strong border border-border rounded-2xl overflow-hidden shadow-2xl flex flex-col"
+            >
+              <div className="flex items-center justify-between px-4 py-2.5 border-b border-border/80">
+                <Dialog.Title className="text-xs font-semibold text-ink truncate max-w-md">
+                  {image.title}
+                </Dialog.Title>
+                <Dialog.Close asChild>
+                  <button
+                    type="button"
+                    className="p-1 rounded-lg text-ink-muted hover:text-ink hover:bg-surface-muted transition-colors"
+                    aria-label="Close preview"
+                  >
+                    <X size={16} />
+                  </button>
+                </Dialog.Close>
+              </div>
+              <div className="p-3 overflow-auto flex items-center justify-center bg-canvas/80">
+                <img
+                  src={image.url}
+                  alt={image.title}
+                  className="max-h-[75vh] max-w-full rounded-lg object-contain"
+                />
+              </div>
+            </motion.div>
+          )}
+        </Dialog.Content>
+      </Dialog.Portal>
+    </Dialog.Root>
   );
 };

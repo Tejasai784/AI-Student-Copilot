@@ -45,12 +45,13 @@ export default {
         mono: ['"JetBrains Mono"', 'monospace'],
       },
       borderRadius: {
-        '2xl': '16px',
+        '3xl': '24px',
+        '2xl': '18px',
         'xl': '12px',
         'lg': '8px',
       },
       maxWidth: {
-        'reading': '720px',
+        'reading': '760px',
       },
     },
   },

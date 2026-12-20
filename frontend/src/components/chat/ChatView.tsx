@@ -1,4 +1,6 @@
 import React, { useState, useEffect, useRef } from 'react';
+import { motion } from 'framer-motion';
+import * as Popover from '@radix-ui/react-popover';
 import {
   Send,
   Square,
@@ -108,8 +110,21 @@ export const ChatView: React.FC = () => {
 
   autoSpeakRef.current = voice.autoSpeak;
 
-  // Load conversations and subjects on mount
+  // Load conversations, subjects, and handle Quick-Ask handoff from Dashboard Bento card
   useEffect(() => {
+    const pending = sessionStorage.getItem('asip_pending_chat_prompt');
+    if (pending && pending.trim()) {
+      sessionStorage.removeItem('asip_pending_chat_prompt');
+      const clean = pending.trim();
+      setInputQuestion(clean);
+      // Load subjects & conversations without overriding the fresh prompt screen
+      api.getConversations().then(setConversations).catch(() => []);
+      api.getSubjects().then(setSubjects).catch(() => []);
+      setTimeout(() => {
+        sendFnRef.current(clean);
+      }, 120);
+      return;
+    }
     loadConversations();
     api.getSubjects().then(setSubjects).catch(() => []);
   }, []);
@@ -582,68 +597,71 @@ export const ChatView: React.FC = () => {
       <div
         className={`relative flex items-center rounded-2xl transition-all ${
           isEmptyChat
-            ? 'bg-surface border-2 border-focus/40 focus-within:border-focus focus-within:ring-2 focus-within:ring-focus/20 shadow-lg'
-            : 'bg-canvas border border-border focus-within:border-focus focus-within:ring-1 focus-within:ring-focus shadow-md'
+            ? 'glass-surface-strong border border-focus/40 focus-within:border-focus focus-within:ring-2 focus-within:ring-focus/20 shadow-[0_8px_40px_-14px_rgba(20,184,166,0.3)]'
+            : 'glass-surface border border-border focus-within:border-focus focus-within:ring-1 focus-within:ring-focus shadow-md'
         }`}
       >
-        {/* Attach Button + Menu (Images & Documents) */}
+        {/* Accessible Radix UI Popover Attach Button & Menu (Images & Documents) */}
         <div ref={attachMenuRef} className="absolute left-2.5 flex items-center z-10">
-          <button
-            type="button"
-            onClick={() => setAttachMenuOpen((prev) => !prev)}
-            disabled={isStreaming || stagedAttachments.length >= MAX_ATTACHMENTS}
-            title="Attach images or documents"
-            aria-label="Attach images or documents"
-            className={`p-2 rounded-lg transition-colors ${
-              attachMenuOpen || readyAttachments.length > 0
-                ? 'bg-focus/15 text-focus'
-                : 'bg-surface-muted hover:bg-border text-ink-muted hover:text-ink disabled:opacity-40'
-            }`}
-          >
-            <Paperclip size={16} />
-          </button>
-
-          {attachMenuOpen && (
-            <div
-              className={`absolute left-0 w-60 rounded-xl bg-surface border border-border shadow-xl p-1.5 space-y-1 z-30 ${
-                isEmptyChat ? 'top-12' : 'bottom-12'
-              }`}
-            >
+          <Popover.Root open={attachMenuOpen} onOpenChange={setAttachMenuOpen}>
+            <Popover.Trigger asChild>
               <button
                 type="button"
-                onClick={() => {
-                  setAttachMenuOpen(false);
-                  imageInputRef.current?.click();
-                }}
-                className="w-full flex items-center gap-2.5 px-3 py-2 rounded-lg hover:bg-surface-muted text-left transition-colors"
+                disabled={isStreaming || stagedAttachments.length >= MAX_ATTACHMENTS}
+                title="Attach images or documents"
+                aria-label="Attach images or documents"
+                className={`p-2 rounded-lg transition-colors ${
+                  attachMenuOpen || readyAttachments.length > 0
+                    ? 'bg-focus/15 text-focus'
+                    : 'bg-surface-muted/80 hover:bg-border text-ink-muted hover:text-ink disabled:opacity-40'
+                }`}
               >
-                <div className="h-8 w-8 rounded-lg bg-focus/10 text-focus flex items-center justify-center flex-shrink-0">
-                  <ImageIcon size={16} />
-                </div>
-                <div className="min-w-0">
-                  <p className="text-xs font-semibold text-ink">Attach Images</p>
-                  <p className="text-[10px] text-ink-muted">PNG, JPG, WEBP, GIF · multiple, 10MB</p>
-                </div>
+                <Paperclip size={16} />
               </button>
+            </Popover.Trigger>
+            <Popover.Portal>
+              <Popover.Content
+                side={isEmptyChat ? 'bottom' : 'top'}
+                align="start"
+                sideOffset={10}
+                className="w-64 rounded-2xl glass-surface-strong border border-border shadow-2xl p-1.5 space-y-1 z-50 focus:outline-none"
+              >
+                <button
+                  type="button"
+                  onClick={() => {
+                    setAttachMenuOpen(false);
+                    imageInputRef.current?.click();
+                  }}
+                  className="w-full flex items-center gap-2.5 px-3 py-2 rounded-xl hover:bg-surface-muted/80 text-left transition-colors"
+                >
+                  <div className="h-8 w-8 rounded-lg bg-focus/12 text-focus flex items-center justify-center flex-shrink-0">
+                    <ImageIcon size={16} />
+                  </div>
+                  <div className="min-w-0">
+                    <p className="text-xs font-semibold text-ink">Attach Images</p>
+                    <p className="text-[10px] text-ink-muted">PNG, JPG, WEBP, GIF · multiple, 10MB</p>
+                  </div>
+                </button>
 
-              <button
-                type="button"
-                onClick={() => {
-                  setAttachMenuOpen(false);
-                  docInputRef.current?.click();
-                }}
-                className="w-full flex items-center gap-2.5 px-3 py-2 rounded-lg hover:bg-surface-muted text-left transition-colors"
-              >
-                <div className="h-8 w-8 rounded-lg bg-spark/10 text-spark flex items-center justify-center flex-shrink-0">
-                  <FileText size={16} />
-                </div>
-                <div className="min-w-0">
-                  <p className="text-xs font-semibold text-ink">Attach Documents</p>
-                  <p className="text-[10px] text-ink-muted">PDF, DOCX, TXT, MD, CSV</p>
-                </div>
-              </button>
-            </div>
-          )}
+                <button
+                  type="button"
+                  onClick={() => {
+                    setAttachMenuOpen(false);
+                    docInputRef.current?.click();
+                  }}
+                  className="w-full flex items-center gap-2.5 px-3 py-2 rounded-xl hover:bg-surface-muted/80 text-left transition-colors"
+                >
+                  <div className="h-8 w-8 rounded-lg bg-spark/12 text-spark flex items-center justify-center flex-shrink-0">
+                    <FileText size={16} />
+                  </div>
+                  <div className="min-w-0">
+                    <p className="text-xs font-semibold text-ink">Attach Documents</p>
+                    <p className="text-[10px] text-ink-muted">PDF, DOCX, TXT, MD, CSV</p>
+                  </div>
+                </button>
+              </Popover.Content>
+            </Popover.Portal>
+          </Popover.Root>
         </div>
 
         <textarea
@@ -724,18 +742,18 @@ export const ChatView: React.FC = () => {
   );
 
   return (
-    <div className="flex h-full w-full overflow-hidden bg-canvas">
-      {/* 1. Conversations Sidebar Drawer (Desktop) */}
-      <div className="hidden lg:flex flex-col w-64 border-r border-border bg-surface p-3 space-y-3">
+    <div className="flex h-full w-full overflow-hidden bg-transparent">
+      {/* 1. Conversations Sidebar Drawer (Desktop Glass/Linear) */}
+      <div className="hidden lg:flex flex-col w-64 border-r glass-surface p-3 space-y-3">
         <button
           onClick={createNewChat}
-          className="w-full flex items-center justify-center gap-2 py-2.5 px-4 rounded-lg bg-focus text-white font-semibold text-xs hover:bg-focus-hover shadow-sm transition-all"
+          className="w-full flex items-center justify-center gap-2 py-2.5 px-4 rounded-xl bg-focus hover:bg-focus-hover text-white font-semibold text-xs shadow-sm transition-all"
         >
           <Plus size={15} />
           <span>New Study Chat</span>
         </button>
 
-        <div className="text-[11px] font-semibold tracking-wider text-ink-muted/80 uppercase px-2 pt-2">
+        <div className="text-[10px] font-mono font-semibold tracking-[0.12em] text-ink-muted/70 uppercase px-2 pt-2">
           Recent Discussions
         </div>
 
@@ -789,8 +807,8 @@ export const ChatView: React.FC = () => {
             <p className="text-xs text-ink-muted">PNG, JPG, WEBP, GIF, PDF, DOCX, TXT, MD, CSV, JSON</p>
           </div>
         )}
-        {/* Top Control Bar + Voice Assistant Toolbar */}
-        <div className="border-b border-border bg-surface px-4 py-2 flex flex-wrap items-center justify-between gap-2 flex-shrink-0">
+        {/* Top Control Bar + Voice Assistant Toolbar (Frosted Glass) */}
+        <div className="border-b glass-surface px-4 py-2 flex flex-wrap items-center justify-between gap-2 flex-shrink-0">
           <div className="flex flex-wrap items-center gap-3">
             <div className="flex items-center gap-2">
               <span className="text-xs font-semibold text-ink-muted">Subject:</span>
@@ -930,23 +948,28 @@ export const ChatView: React.FC = () => {
           </div>
         </div>
 
-        {/* Messages Area: Centered Hero Composer when empty, Sticky Dock when active */}
+        {/* Messages Area: Futuristic Aura Centerpiece when empty, Glass Dock when active */}
         {isEmptyChat ? (
-          <div className="flex-1 overflow-y-auto flex flex-col items-center justify-center px-4 md:px-6 py-8">
-            <div className="w-full max-w-reading mx-auto flex flex-col items-center space-y-6">
+          <div className="relative flex-1 overflow-y-auto flex flex-col items-center justify-center px-4 md:px-6 py-8 tutor-aura">
+            <motion.div
+              initial={{ opacity: 0, y: 14 }}
+              animate={{ opacity: 1, y: 0 }}
+              transition={{ duration: 0.42, ease: [0.22, 1, 0.36, 1] }}
+              className="relative z-10 w-full max-w-reading mx-auto flex flex-col items-center space-y-6"
+            >
               <div className="text-center space-y-3">
-                <div className="h-12 w-12 rounded-2xl bg-focus/10 text-focus flex items-center justify-center mx-auto shadow-sm">
-                  <Sparkles size={24} />
+                <div className="h-12 w-12 rounded-2xl bg-gradient-to-br from-focus to-indigo-500 text-white flex items-center justify-center mx-auto shadow-[0_8px_28px_-6px_rgba(20,184,166,0.45)] ring-1 ring-white/20">
+                  <Sparkles size={22} />
                 </div>
-                <h3 className="font-heading font-bold text-2xl text-ink tracking-tight">
+                <h3 className="font-heading font-bold text-2xl md:text-3xl text-ink tracking-tight">
                   Ask your AI Academic Tutor
                 </h3>
                 <p className="text-xs md:text-sm text-ink-muted max-w-md mx-auto">
-                  Ask conceptual questions, attach images or PDFs, or request 5-mark exam answers grounded in your study material.
+                  Ask conceptual questions, attach multiple images or PDFs, or request exam answers grounded in your study material.
                 </p>
               </div>
 
-              {/* Prominently centered search/ask composer */}
+              {/* Prominently centered glass prompt composer */}
               {composerContent}
 
               <div className="flex flex-wrap items-center justify-center gap-2 pt-1">
@@ -958,13 +981,13 @@ export const ChatView: React.FC = () => {
                   <button
                     key={idx}
                     onClick={() => setInputQuestion(preset)}
-                    className="px-3.5 py-1.5 rounded-full bg-surface border border-border hover:border-focus/50 hover:text-ink text-xs text-ink-muted transition-colors shadow-sm"
+                    className="px-3.5 py-1.5 rounded-full glass-surface border border-border hover:border-focus/50 hover:text-ink text-xs text-ink-muted transition-colors shadow-sm"
                   >
                     {preset}
                   </button>
                 ))}
               </div>
-            </div>
+            </motion.div>
           </div>
         ) : (
           <>
@@ -974,8 +997,11 @@ export const ChatView: React.FC = () => {
             {messages.map((m) => {
               const isUser = m.role === 'user';
               return (
-                <div
+                <motion.div
                   key={m.id}
+                  initial={{ opacity: 0, y: 10 }}
+                  animate={{ opacity: 1, y: 0 }}
+                  transition={{ duration: 0.24, ease: [0.22, 1, 0.36, 1] }}
                   className={`flex flex-col ${isUser ? 'items-end' : 'items-start'}`}
                 >
                   {isUser ? (
@@ -1061,7 +1087,7 @@ export const ChatView: React.FC = () => {
                       )}
                     </div>
                   )}
-                </div>
+                </motion.div>
               );
             })}
 
@@ -1107,8 +1133,8 @@ export const ChatView: React.FC = () => {
               </div>
             </div>
 
-            {/* 3. Docked Bottom Composer (always visible above mobile fold) */}
-            <div className="flex-shrink-0 border-t border-border bg-surface px-3 md:px-4 pt-3 pb-4 md:pb-5 shadow-[0_-4px_16px_rgba(0,0,0,0.06)]">
+            {/* 3. Docked Glass Bottom Composer (always visible above mobile fold) */}
+            <div className="flex-shrink-0 border-t glass-surface-strong px-3 md:px-4 pt-3 pb-4 md:pb-5 shadow-[0_-6px_24px_rgba(0,0,0,0.08)]">
               {composerContent}
             </div>
           </>
