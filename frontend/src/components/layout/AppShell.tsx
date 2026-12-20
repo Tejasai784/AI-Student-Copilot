@@ -186,7 +186,7 @@ export const AppShell: React.FC<AppShellProps> = ({ currentTab, onSelectTab, chi
   ];
 
   return (
-    <div className="flex h-screen w-full bg-canvas text-ink overflow-hidden font-sans">
+    <div className="flex h-[100dvh] w-full bg-canvas text-ink overflow-hidden font-sans">
       {/* Sidebar Desktop */}
       <aside
         className={`hidden md:flex flex-col border-r border-border bg-surface transition-all duration-200 z-20 ${

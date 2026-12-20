@@ -473,6 +473,256 @@ export const ChatView: React.FC = () => {
     }
   };
 
+  const isEmptyChat = messages.length === 0 && !isStreaming;
+
+  const composerContent = (
+    <div className="w-full max-w-reading mx-auto space-y-2">
+      {/* Voice Status / Error Strip */}
+      {(voice.isListening || voice.isTranscribing || voice.voiceNotice || voice.voiceError || chatError) && (
+        <div
+          className={`px-3 py-2 rounded-lg text-xs flex items-center justify-between gap-2 border ${
+            voice.voiceError || chatError
+              ? 'bg-weak-rose/10 border-weak-rose/30 text-weak-rose'
+              : 'bg-focus/10 border-focus/30 text-focus'
+          }`}
+        >
+          <div className="flex items-center gap-2 min-w-0">
+            {voice.isListening ? (
+              <>
+                <span className="h-2.5 w-2.5 rounded-full bg-weak-rose animate-ping flex-shrink-0" />
+                <span className="font-semibold flex-shrink-0">
+                  {voice.sttMode === 'cloud'
+                    ? 'Recording via Gemini Audio — speak now...'
+                    : 'Listening live...'}
+                </span>
+                {voice.interimTranscript && (
+                  <span className="truncate italic text-ink">{voice.interimTranscript}</span>
+                )}
+                {voice.sttMode === 'cloud' && (
+                  <div className="w-20 h-1.5 rounded-full bg-border overflow-hidden flex-shrink-0">
+                    <div
+                      className="h-full bg-focus transition-all duration-75"
+                      style={{ width: `${Math.round(voice.micLevel * 100)}%` }}
+                    />
+                  </div>
+                )}
+              </>
+            ) : voice.isTranscribing ? (
+              <>
+                <Loader2 size={14} className="animate-spin flex-shrink-0" />
+                <span>Transcribing voice with Gemini Audio...</span>
+              </>
+            ) : (
+              <>
+                <AlertCircle size={14} className="flex-shrink-0" />
+                <span>{voice.voiceError || chatError || voice.voiceNotice}</span>
+              </>
+            )}
+          </div>
+          <div className="flex items-center gap-2 flex-shrink-0">
+            {voice.isListening && (
+              <button
+                type="button"
+                onClick={voice.stopListening}
+                className="px-2.5 py-1 rounded-md bg-focus text-white text-[11px] font-semibold hover:bg-focus-hover transition-colors"
+              >
+                {voice.sttMode === 'cloud' ? 'Done & Transcribe' : 'Stop'}
+              </button>
+            )}
+            {!voice.isListening && (voice.voiceError || chatError || voice.voiceNotice) && (
+              <button
+                type="button"
+                onClick={() => {
+                  voice.setVoiceError(null);
+                  voice.setVoiceNotice(null);
+                  setChatError(null);
+                }}
+                className="text-[11px] font-semibold underline"
+              >
+                Dismiss
+              </button>
+            )}
+          </div>
+        </div>
+      )}
+
+      {/* Staged Image & Document Attachments Preview Tray */}
+      <StagedAttachmentsBar
+        items={stagedAttachments}
+        onRemove={handleRemoveStaged}
+        onPreviewImage={(url, title) => setLightboxImage({ url, title })}
+      />
+
+      {/* Hidden file inputs for Images & Documents */}
+      <input
+        ref={imageInputRef}
+        type="file"
+        accept={IMAGE_ACCEPT}
+        multiple
+        className="hidden"
+        onChange={(e) => {
+          const files = Array.from(e.target.files || []);
+          e.target.value = '';
+          void queueFilesForUpload(files);
+        }}
+      />
+      <input
+        ref={docInputRef}
+        type="file"
+        accept={DOC_ACCEPT}
+        multiple
+        className="hidden"
+        onChange={(e) => {
+          const files = Array.from(e.target.files || []);
+          e.target.value = '';
+          void queueFilesForUpload(files);
+        }}
+      />
+
+      <div
+        className={`relative flex items-center rounded-2xl transition-all ${
+          isEmptyChat
+            ? 'bg-surface border-2 border-focus/40 focus-within:border-focus focus-within:ring-2 focus-within:ring-focus/20 shadow-lg'
+            : 'bg-canvas border border-border focus-within:border-focus focus-within:ring-1 focus-within:ring-focus shadow-md'
+        }`}
+      >
+        {/* Attach Button + Menu (Images & Documents) */}
+        <div ref={attachMenuRef} className="absolute left-2.5 flex items-center z-10">
+          <button
+            type="button"
+            onClick={() => setAttachMenuOpen((prev) => !prev)}
+            disabled={isStreaming || stagedAttachments.length >= MAX_ATTACHMENTS}
+            title="Attach images or documents"
+            aria-label="Attach images or documents"
+            className={`p-2 rounded-lg transition-colors ${
+              attachMenuOpen || readyAttachments.length > 0
+                ? 'bg-focus/15 text-focus'
+                : 'bg-surface-muted hover:bg-border text-ink-muted hover:text-ink disabled:opacity-40'
+            }`}
+          >
+            <Paperclip size={16} />
+          </button>
+
+          {attachMenuOpen && (
+            <div
+              className={`absolute left-0 w-60 rounded-xl bg-surface border border-border shadow-xl p-1.5 space-y-1 z-30 ${
+                isEmptyChat ? 'top-12' : 'bottom-12'
+              }`}
+            >
+              <button
+                type="button"
+                onClick={() => {
+                  setAttachMenuOpen(false);
+                  imageInputRef.current?.click();
+                }}
+                className="w-full flex items-center gap-2.5 px-3 py-2 rounded-lg hover:bg-surface-muted text-left transition-colors"
+              >
+                <div className="h-8 w-8 rounded-lg bg-focus/10 text-focus flex items-center justify-center flex-shrink-0">
+                  <ImageIcon size={16} />
+                </div>
+                <div className="min-w-0">
+                  <p className="text-xs font-semibold text-ink">Attach Images</p>
+                  <p className="text-[10px] text-ink-muted">PNG, JPG, WEBP, GIF · multiple, 10MB</p>
+                </div>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => {
+                  setAttachMenuOpen(false);
+                  docInputRef.current?.click();
+                }}
+                className="w-full flex items-center gap-2.5 px-3 py-2 rounded-lg hover:bg-surface-muted text-left transition-colors"
+              >
+                <div className="h-8 w-8 rounded-lg bg-spark/10 text-spark flex items-center justify-center flex-shrink-0">
+                  <FileText size={16} />
+                </div>
+                <div className="min-w-0">
+                  <p className="text-xs font-semibold text-ink">Attach Documents</p>
+                  <p className="text-[10px] text-ink-muted">PDF, DOCX, TXT, MD, CSV</p>
+                </div>
+              </button>
+            </div>
+          )}
+        </div>
+
+        <textarea
+          value={inputQuestion}
+          onChange={(e) => setInputQuestion(e.target.value)}
+          onPaste={handleTextareaPaste}
+          onKeyDown={(e) => {
+            if (e.key === 'Enter' && !e.shiftKey) {
+              e.preventDefault();
+              handleSend();
+            }
+          }}
+          rows={isEmptyChat ? 2 : 1}
+          placeholder={
+            readyAttachments.length > 0
+              ? 'Ask a question about your attached file(s)...'
+              : 'Ask your AI Academic Tutor, attach images/files, or paste a screenshot...'
+          }
+          className={`w-full pr-28 bg-transparent text-sm text-ink placeholder:text-ink-muted/75 focus:outline-none resize-none font-sans ${
+            isEmptyChat ? 'py-4 pl-14' : 'py-3.5 pl-12'
+          }`}
+        />
+
+        <div className="absolute right-2.5 flex items-center gap-1.5">
+          <button
+            type="button"
+            onClick={voice.toggleListening}
+            disabled={isStreaming || voice.isTranscribing}
+            title={
+              voice.isListening
+                ? 'Stop voice recording'
+                : `Speak your question (${voice.sttMode === 'cloud' ? 'Gemini Audio' : 'Browser Live Mic'})`
+            }
+            className={`p-2 rounded-lg transition-colors ${
+              voice.isListening
+                ? 'bg-weak-rose text-white animate-pulse'
+                : 'bg-surface-muted hover:bg-border text-ink-muted hover:text-ink disabled:opacity-40'
+            }`}
+          >
+            {voice.isTranscribing ? (
+              <Loader2 size={16} className="animate-spin" />
+            ) : voice.isListening ? (
+              <MicOff size={16} />
+            ) : (
+              <Mic size={16} />
+            )}
+          </button>
+
+          {isStreaming ? (
+            <button
+              onClick={handleStop}
+              className="p-2 rounded-lg bg-weak hover:bg-weak/90 text-white transition-colors"
+              title="Stop generation"
+            >
+              <Square size={16} />
+            </button>
+          ) : (
+            <button
+              onClick={() => handleSend()}
+              disabled={(!inputQuestion.trim() && readyAttachments.length === 0) || hasUploadingAttachments}
+              className="p-2 rounded-lg bg-focus hover:bg-focus-hover disabled:opacity-40 disabled:hover:bg-focus text-white transition-colors"
+              title="Send message"
+            >
+              <Send size={16} />
+            </button>
+          )}
+        </div>
+      </div>
+
+      <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-ink-muted px-1">
+        <span>
+          <kbd className="font-mono bg-surface border border-border px-1 rounded">Enter</kbd> to send ·{' '}
+          <kbd className="font-mono bg-surface border border-border px-1 rounded">Ctrl+V</kbd> paste screenshot · Drag &amp; drop up to {MAX_ATTACHMENTS} files
+        </span>
+        <span className="hidden sm:inline">Grounded on course &amp; attached files</span>
+      </div>
+    </div>
+  );
+
   return (
     <div className="flex h-full w-full overflow-hidden bg-canvas">
       {/* 1. Conversations Sidebar Drawer (Desktop) */}
@@ -680,37 +930,46 @@ export const ChatView: React.FC = () => {
           </div>
         </div>
 
-        {/* Messages Stream Column (centered 720px) */}
-        <div className="flex-1 overflow-y-auto p-4 md:p-6">
-          <div className="max-w-reading mx-auto space-y-6">
-            {messages.length === 0 && !isStreaming && (
-              <div className="text-center py-16 space-y-4">
+        {/* Messages Area: Centered Hero Composer when empty, Sticky Dock when active */}
+        {isEmptyChat ? (
+          <div className="flex-1 overflow-y-auto flex flex-col items-center justify-center px-4 md:px-6 py-8">
+            <div className="w-full max-w-reading mx-auto flex flex-col items-center space-y-6">
+              <div className="text-center space-y-3">
                 <div className="h-12 w-12 rounded-2xl bg-focus/10 text-focus flex items-center justify-center mx-auto shadow-sm">
                   <Sparkles size={24} />
                 </div>
-                <h3 className="font-heading font-bold text-xl text-ink">
+                <h3 className="font-heading font-bold text-2xl text-ink tracking-tight">
                   Ask your AI Academic Tutor
                 </h3>
                 <p className="text-xs md:text-sm text-ink-muted max-w-md mx-auto">
-                  Ask conceptual questions, request exam answers with 5-mark structure, or clarify difficult textbook algorithms. All answers are grounded in your uploaded study material.
+                  Ask conceptual questions, attach images or PDFs, or request 5-mark exam answers grounded in your study material.
                 </p>
-                <div className="flex flex-wrap items-center justify-center gap-2 pt-2">
-                  {[
-                    'Explain PN junction diode for 5 marks',
-                    'How does Quicksort compare to Mergesort?',
-                    'Explain BCNF vs 3NF with an example',
-                  ].map((preset, idx) => (
-                    <button
-                      key={idx}
-                      onClick={() => setInputQuestion(preset)}
-                      className="px-3 py-1.5 rounded-full bg-surface border border-border hover:border-focus/40 text-xs text-ink-muted hover:text-ink transition-colors"
-                    >
-                      {preset}
-                    </button>
-                  ))}
-                </div>
               </div>
-            )}
+
+              {/* Prominently centered search/ask composer */}
+              {composerContent}
+
+              <div className="flex flex-wrap items-center justify-center gap-2 pt-1">
+                {[
+                  'Explain PN junction diode for 5 marks',
+                  'How does Quicksort compare to Mergesort?',
+                  'Explain BCNF vs 3NF with an example',
+                ].map((preset, idx) => (
+                  <button
+                    key={idx}
+                    onClick={() => setInputQuestion(preset)}
+                    className="px-3.5 py-1.5 rounded-full bg-surface border border-border hover:border-focus/50 hover:text-ink text-xs text-ink-muted transition-colors shadow-sm"
+                  >
+                    {preset}
+                  </button>
+                ))}
+              </div>
+            </div>
+          </div>
+        ) : (
+          <>
+            <div className="flex-1 overflow-y-auto p-4 md:p-6">
+              <div className="max-w-reading mx-auto space-y-6">
 
             {messages.map((m) => {
               const isUser = m.role === 'user';
@@ -844,242 +1103,16 @@ export const ChatView: React.FC = () => {
               </div>
             )}
 
-            <div ref={messagesEndRef} />
-          </div>
-        </div>
-
-        {/* 3. Floating Bottom Composer */}
-        <div className="border-t border-border bg-surface p-3 md:p-4">
-          <div className="max-w-reading mx-auto space-y-2">
-            {/* Voice Status / Error Strip */}
-            {(voice.isListening || voice.isTranscribing || voice.voiceNotice || voice.voiceError || chatError) && (
-              <div
-                className={`px-3 py-2 rounded-lg text-xs flex items-center justify-between gap-2 border ${
-                  voice.voiceError || chatError
-                    ? 'bg-weak-rose/10 border-weak-rose/30 text-weak-rose'
-                    : 'bg-focus/10 border-focus/30 text-focus'
-                }`}
-              >
-                <div className="flex items-center gap-2 min-w-0">
-                  {voice.isListening ? (
-                    <>
-                      <span className="h-2.5 w-2.5 rounded-full bg-weak-rose animate-ping flex-shrink-0" />
-                      <span className="font-semibold flex-shrink-0">
-                        {voice.sttMode === 'cloud'
-                          ? 'Recording via Gemini Audio — speak now...'
-                          : 'Listening live...'}
-                      </span>
-                      {voice.interimTranscript && (
-                        <span className="truncate italic text-ink">{voice.interimTranscript}</span>
-                      )}
-                      {voice.sttMode === 'cloud' && (
-                        <div className="w-20 h-1.5 rounded-full bg-border overflow-hidden flex-shrink-0">
-                          <div
-                            className="h-full bg-focus transition-all duration-75"
-                            style={{ width: `${Math.round(voice.micLevel * 100)}%` }}
-                          />
-                        </div>
-                      )}
-                    </>
-                  ) : voice.isTranscribing ? (
-                    <>
-                      <Loader2 size={14} className="animate-spin flex-shrink-0" />
-                      <span>Transcribing voice with Gemini Audio...</span>
-                    </>
-                  ) : (
-                    <>
-                      <AlertCircle size={14} className="flex-shrink-0" />
-                      <span>{voice.voiceError || chatError || voice.voiceNotice}</span>
-                    </>
-                  )}
-                </div>
-                <div className="flex items-center gap-2 flex-shrink-0">
-                  {voice.isListening && (
-                    <button
-                      type="button"
-                      onClick={voice.stopListening}
-                      className="px-2.5 py-1 rounded-md bg-focus text-white text-[11px] font-semibold hover:bg-focus-hover transition-colors"
-                    >
-                      {voice.sttMode === 'cloud' ? 'Done & Transcribe' : 'Stop'}
-                    </button>
-                  )}
-                  {!voice.isListening && (voice.voiceError || chatError || voice.voiceNotice) && (
-                    <button
-                      type="button"
-                      onClick={() => {
-                        voice.setVoiceError(null);
-                        voice.setVoiceNotice(null);
-                        setChatError(null);
-                      }}
-                      className="text-[11px] font-semibold underline"
-                    >
-                      Dismiss
-                    </button>
-                  )}
-                </div>
-              </div>
-            )}
-
-            {/* Staged Image & Document Attachments Preview Tray */}
-            <StagedAttachmentsBar
-              items={stagedAttachments}
-              onRemove={handleRemoveStaged}
-              onPreviewImage={(url, title) => setLightboxImage({ url, title })}
-            />
-
-            {/* Hidden file inputs for Images & Documents */}
-            <input
-              ref={imageInputRef}
-              type="file"
-              accept={IMAGE_ACCEPT}
-              multiple
-              className="hidden"
-              onChange={(e) => {
-                const files = Array.from(e.target.files || []);
-                e.target.value = '';
-                void queueFilesForUpload(files);
-              }}
-            />
-            <input
-              ref={docInputRef}
-              type="file"
-              accept={DOC_ACCEPT}
-              multiple
-              className="hidden"
-              onChange={(e) => {
-                const files = Array.from(e.target.files || []);
-                e.target.value = '';
-                void queueFilesForUpload(files);
-              }}
-            />
-
-            <div className="relative flex items-center rounded-xl bg-canvas border border-border focus-within:border-focus focus-within:ring-1 focus-within:ring-focus transition-all shadow-sm">
-              {/* Attach Button + Menu (Images & Documents) */}
-              <div ref={attachMenuRef} className="absolute left-2 flex items-center z-10">
-                <button
-                  type="button"
-                  onClick={() => setAttachMenuOpen((prev) => !prev)}
-                  disabled={isStreaming || stagedAttachments.length >= MAX_ATTACHMENTS}
-                  title="Attach image or document"
-                  aria-label="Attach image or document"
-                  className={`p-2 rounded-lg transition-colors ${
-                    attachMenuOpen || readyAttachments.length > 0
-                      ? 'bg-focus/15 text-focus'
-                      : 'bg-surface-muted hover:bg-border text-ink-muted hover:text-ink disabled:opacity-40'
-                  }`}
-                >
-                  <Paperclip size={16} />
-                </button>
-
-                {attachMenuOpen && (
-                  <div className="absolute bottom-12 left-0 w-56 rounded-xl bg-surface border border-border shadow-xl p-1.5 space-y-1 z-30">
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setAttachMenuOpen(false);
-                        imageInputRef.current?.click();
-                      }}
-                      className="w-full flex items-center gap-2.5 px-3 py-2 rounded-lg hover:bg-surface-muted text-left transition-colors"
-                    >
-                      <div className="h-8 w-8 rounded-lg bg-focus/10 text-focus flex items-center justify-center flex-shrink-0">
-                        <ImageIcon size={16} />
-                      </div>
-                      <div className="min-w-0">
-                        <p className="text-xs font-semibold text-ink">Attach Image</p>
-                        <p className="text-[10px] text-ink-muted">PNG, JPG, WEBP, GIF · max 10MB</p>
-                      </div>
-                    </button>
-
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setAttachMenuOpen(false);
-                        docInputRef.current?.click();
-                      }}
-                      className="w-full flex items-center gap-2.5 px-3 py-2 rounded-lg hover:bg-surface-muted text-left transition-colors"
-                    >
-                      <div className="h-8 w-8 rounded-lg bg-spark/10 text-spark flex items-center justify-center flex-shrink-0">
-                        <FileText size={16} />
-                      </div>
-                      <div className="min-w-0">
-                        <p className="text-xs font-semibold text-ink">Attach Document</p>
-                        <p className="text-[10px] text-ink-muted">PDF, DOCX, TXT, MD, CSV</p>
-                      </div>
-                    </button>
-                  </div>
-                )}
-              </div>
-
-              <textarea
-                value={inputQuestion}
-                onChange={(e) => setInputQuestion(e.target.value)}
-                onPaste={handleTextareaPaste}
-                onKeyDown={(e) => {
-                  if (e.key === 'Enter' && !e.shiftKey) {
-                    e.preventDefault();
-                    handleSend();
-                  }
-                }}
-                rows={1}
-                placeholder={
-                  readyAttachments.length > 0
-                    ? 'Ask a question about your attached file(s)...'
-                    : 'Ask a study question, attach a file/image, or paste a screenshot...'
-                }
-                className="w-full py-3 pl-12 pr-28 bg-transparent text-sm text-ink placeholder:text-ink-muted/70 focus:outline-none resize-none font-sans"
-              />
-
-              <div className="absolute right-2 flex items-center gap-1.5">
-                <button
-                  type="button"
-                  onClick={voice.toggleListening}
-                  disabled={isStreaming || voice.isTranscribing}
-                  title={
-                    voice.isListening
-                      ? 'Stop voice recording'
-                      : `Speak your question (${voice.sttMode === 'cloud' ? 'Gemini Audio' : 'Browser Live Mic'})`
-                  }
-                  className={`p-2 rounded-lg transition-colors ${
-                    voice.isListening
-                      ? 'bg-weak-rose text-white animate-pulse'
-                      : 'bg-surface-muted hover:bg-border text-ink-muted hover:text-ink disabled:opacity-40'
-                  }`}
-                >
-                  {voice.isTranscribing ? (
-                    <Loader2 size={16} className="animate-spin" />
-                  ) : voice.isListening ? (
-                    <MicOff size={16} />
-                  ) : (
-                    <Mic size={16} />
-                  )}
-                </button>
-
-                {isStreaming ? (
-                  <button
-                    onClick={handleStop}
-                    className="p-2 rounded-lg bg-weak hover:bg-weak/90 text-white transition-colors"
-                    title="Stop generation"
-                  >
-                    <Square size={16} />
-                  </button>
-                ) : (
-                  <button
-                    onClick={() => handleSend()}
-                    disabled={(!inputQuestion.trim() && readyAttachments.length === 0) || hasUploadingAttachments}
-                    className="p-2 rounded-lg bg-focus hover:bg-focus-hover disabled:opacity-40 disabled:hover:bg-focus text-white transition-colors"
-                    title="Send message"
-                  >
-                    <Send size={16} />
-                  </button>
-                )}
+                <div ref={messagesEndRef} />
               </div>
             </div>
-            <div className="flex items-center justify-between text-[11px] text-ink-muted mt-2 px-1">
-              <span>Press <kbd className="font-mono bg-surface border px-1 rounded">Enter</kbd> to send · <kbd className="font-mono bg-surface border px-1 rounded">Ctrl+V</kbd> paste screenshot · Drag &amp; drop files</span>
-              <span>Grounded on course &amp; attached files</span>
+
+            {/* 3. Docked Bottom Composer (always visible above mobile fold) */}
+            <div className="flex-shrink-0 border-t border-border bg-surface px-3 md:px-4 pt-3 pb-4 md:pb-5 shadow-[0_-4px_16px_rgba(0,0,0,0.06)]">
+              {composerContent}
             </div>
-          </div>
-        </div>
+          </>
+        )}
       </div>
 
       {/* 4. Slide-out Sources Drawer (when citation chip clicked) */}
