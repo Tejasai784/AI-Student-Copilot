@@ -175,7 +175,11 @@ def _call_openai(prompt: str, system_instruction: str) -> str:
     return openai_p.generate_text(prompt, system_instruction=system_instruction)
 
 
-def _call_llm(prompt: str, system_instruction: str) -> tuple[str, str]:
+def _call_llm(
+    prompt: str,
+    system_instruction: str,
+    media_parts: Optional[List[Dict[str, Any]]] = None,
+) -> tuple[str, str]:
     """
     Calls the configured active AI provider via get_ai_provider().
     Returns (answer_text, model_label) or raises RuntimeError if unavailable or failed.
@@ -185,7 +189,8 @@ def _call_llm(prompt: str, system_instruction: str) -> tuple[str, str]:
     if isinstance(provider, OfflineMockProvider) or not provider.is_available():
         raise RuntimeError("No AI service is configured.")
     try:
-        text = provider.generate_text(prompt, system_instruction=system_instruction)
+        kwargs: Dict[str, Any] = {"media_parts": media_parts} if media_parts else {}
+        text = provider.generate_text(prompt, system_instruction=system_instruction, **kwargs)
         return text, provider.get_model_name()
     except Exception as exc:
         logger.warning(f"AI provider generation failed: {exc}")
@@ -334,27 +339,25 @@ def get_tutor_response(
     conversation_history: Optional[str] = None,
     db: Optional[Any] = None,
     syllabus_context: Optional[str] = None,
+    attached_context: Optional[str] = None,
+    attached_sources: Optional[List[Dict[str, Any]]] = None,
+    media_parts: Optional[List[Dict[str, Any]]] = None,
 ) -> TutorResponse:
     """
     Main entry point: retrieves relevant chunks then calls the LLM to generate an answer.
-
-    Args:
-        query: Student's natural-language question.
-        subject_id: Optional subject filter for retrieval.
-        unit_number: Optional unit filter for retrieval.
-        answer_mode: One of the ANSWER_MODES keys.
-        top_k: Number of chunks to retrieve.
-        db_docs: Optional {document_id: Document} map for filename resolution in citations.
-        user_id: Optional user scoping filter.
-
-    Returns:
-        TutorResponse with answer, source_mode, and source citations.
+    Supports optional chat attachments (extracted document context + multimodal images/PDFs).
     """
-    if not query or not query.strip():
+    has_attachments = bool((attached_context and attached_context.strip()) or media_parts)
+    if (not query or not query.strip()) and not has_attachments:
         return TutorResponse(
             answer="Please enter a question.",
             source_mode="general",
             query=query,
+        )
+    if (not query or not query.strip()) and has_attachments:
+        query = (
+            "Analyze the attached file(s) and image(s), explain clearly what they contain, "
+            "and solve or answer any questions shown."
         )
 
     mode_instruction = ANSWER_MODES.get(answer_mode, ANSWER_MODES[DEFAULT_ANSWER_MODE])
@@ -362,7 +365,7 @@ def get_tutor_response(
     # Reload environment to catch any recent changes to .env or environment variables
     settings.reload()
 
-    is_greeting = is_conversational_message(query)
+    is_greeting = is_conversational_message(query) and not has_attachments
 
     # 1. Retrieve relevant chunks (skip RAG for conversational greetings)
     if is_greeting:
@@ -378,15 +381,15 @@ def get_tutor_response(
         )
         relevant_chunks = filter_relevant_chunks(query, retrieval.chunks)
 
-    has_material = len(relevant_chunks) > 0
-    top_score = relevant_chunks[0].get("score", 0.0) if has_material else 0.0
+    has_material = len(relevant_chunks) > 0 or bool(attached_context and attached_context.strip())
+    top_score = 1.0 if (attached_context and attached_context.strip()) else (relevant_chunks[0].get("score", 0.0) if relevant_chunks else 0.0)
 
     # 2. Check if LLM is available via unified provider factory
     settings.reload()
     provider = get_ai_provider()
     has_llm = not isinstance(provider, OfflineMockProvider) and provider.is_available()
 
-    # --- No material matched (greeting, syllabus overview, general concept, or empty library) ---
+    # --- No material matched (greeting, syllabus overview, general concept, or image-only prompt) ---
     if not has_material:
         if not has_llm:
             offline = OfflineMockProvider()
@@ -396,9 +399,9 @@ def get_tutor_response(
                 else _build_general_prompt(query, mode_instruction, syllabus_context=syllabus_context)
             )
             return TutorResponse(
-                answer=offline.generate_text(user_p),
-                source_mode="general" if is_greeting else "no_material",
-                sources=[],
+                answer=offline.generate_text(user_p, media_parts=media_parts),
+                source_mode="general" if is_greeting else ("material" if media_parts else "no_material"),
+                sources=list(attached_sources or []),
                 model_used="offline",
                 query=query,
                 answer_mode=answer_mode,
@@ -409,16 +412,25 @@ def get_tutor_response(
             if is_greeting
             else _build_general_prompt(query, mode_instruction, syllabus_context=syllabus_context)
         )
+        if media_parts:
+            system += (
+                "\n\nThe student attached image(s) or scanned document(s) to this message. "
+                "Examine every visual detail carefully (equations, diagrams, handwriting, code, screenshots) and answer directly."
+            )
         if conversation_history:
             user = f"RECENT CONVERSATION HISTORY:\n{conversation_history}\n\n{user}"
         try:
-            answer_text, model_label = _call_llm(user, system)
+            answer_text, model_label = (
+                _call_llm(user, system, media_parts=media_parts)
+                if media_parts
+                else _call_llm(user, system)
+            )
             return TutorResponse(
                 answer=answer_text,
-                source_mode="general" if is_greeting else "no_material",
-                sources=[],
+                source_mode="general" if is_greeting else ("material" if media_parts else "no_material"),
+                sources=list(attached_sources or []),
                 model_used=model_label,
-                retrieval_score=0.0,
+                retrieval_score=1.0 if media_parts else 0.0,
                 query=query,
                 answer_mode=answer_mode,
             )
@@ -426,24 +438,42 @@ def get_tutor_response(
             return TutorResponse(
                 answer=f"Could not generate an answer: {e}",
                 source_mode="general" if is_greeting else "no_material",
-                sources=[],
+                sources=list(attached_sources or []),
                 model_used="error",
                 error=str(e),
                 query=query,
                 answer_mode=answer_mode,
             )
 
-    # --- Material found ---
-    context_block = build_context_block(relevant_chunks)
-    sources = _build_sources(relevant_chunks, db_docs)
+    # --- Material found (uploaded course docs and/or chat-attached docs) ---
+    context_sections: List[str] = []
+    if attached_context and attached_context.strip():
+        context_sections.append(f"ATTACHED FILES IN THIS MESSAGE:\n{attached_context.strip()}")
+    if relevant_chunks:
+        context_sections.append(build_context_block(relevant_chunks))
+    context_block = "\n\n---\n\n".join(context_sections)
+    sources = list(attached_sources or []) + _build_sources(relevant_chunks, db_docs)
 
     if not has_llm:
+        if media_parts:
+            offline = OfflineMockProvider()
+            return TutorResponse(
+                answer=offline.generate_text(context_block + "\n\n" + query, media_parts=media_parts),
+                source_mode="offline",
+                sources=sources,
+                model_used="offline",
+                retrieval_score=top_score,
+                query=query,
+                answer_mode=answer_mode,
+            )
         # Offline mode: return context as the "answer" with a clear disclaimer
         offline_answer = (
             "**Note: No AI service is configured. Showing retrieved study material directly.**\n\n"
             "Add `GEMINI_API_KEY` (or `GOOGLE_API_KEY`) to your `.env` file to enable AI-generated answers.\n\n"
             "---\n\n"
         )
+        if attached_context and attached_context.strip():
+            offline_answer += f"**Attached Document Content:**\n{attached_context[:2500].strip()}\n\n"
         for i, chunk in enumerate(relevant_chunks, 1):
             page = chunk.get("page_number", "?")
             content = chunk.get("content", "").strip()
@@ -465,10 +495,19 @@ def get_tutor_response(
         mode_instruction,
         syllabus_context=syllabus_context,
     )
+    if media_parts:
+        system += (
+            "\n\nThe student also attached image(s) or scanned document(s). "
+            "Inspect all attached visuals carefully alongside the text context above."
+        )
     if conversation_history:
         user = f"RECENT CONVERSATION HISTORY:\n{conversation_history}\n\n{user}"
     try:
-        answer_text, model_label = _call_llm(user, system)
+        answer_text, model_label = (
+            _call_llm(user, system, media_parts=media_parts)
+            if media_parts
+            else _call_llm(user, system)
+        )
         return TutorResponse(
             answer=answer_text,
             source_mode="material",

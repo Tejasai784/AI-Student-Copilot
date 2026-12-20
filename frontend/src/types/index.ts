@@ -150,6 +150,18 @@ export interface AgentStepTrace {
   timestamp: string;
 }
 
+export interface ChatAttachmentItem {
+  id: string;
+  filename: string;
+  kind: 'image' | 'document';
+  content_type: string;
+  size_bytes: number;
+  preview_url: string;
+  total_pages?: number;
+  char_count?: number;
+  is_scanned_pdf?: boolean;
+}
+
 export interface Message {
   id: number;
   conversation_id: number;
@@ -160,6 +172,7 @@ export interface Message {
   citations_json?: string;
   created_at: string;
   citations?: CitationItem[];
+  attachments?: ChatAttachmentItem[];
 }
 
 export interface Conversation {

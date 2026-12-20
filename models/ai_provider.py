@@ -7,6 +7,7 @@ Complies with V2.0 Specification & Amendments 1-3:
 from __future__ import annotations
 
 import abc
+import base64
 import hashlib
 import os
 import re
@@ -221,12 +222,21 @@ class GeminiProvider(BaseAIProvider):
         prompt: str,
         system_instruction: str = "",
         temperature: float = 0.3,
-        max_tokens: int = 2000
+        max_tokens: int = 2000,
+        media_parts: Optional[List[Dict[str, Any]]] = None,
     ) -> str:
         if not self.is_available():
             raise RuntimeError("Gemini API key is not configured.")
         from google import genai
         from google.genai import types
+
+        contents: Any = prompt
+        if media_parts:
+            contents = [prompt] + [
+                types.Part.from_bytes(data=mp["data"], mime_type=mp["mime_type"])
+                for mp in media_parts
+                if mp.get("data") and mp.get("mime_type")
+            ]
 
         # Chain: primary model followed by configured fallback models (cooldown-aware)
         raw_models = [self.model]
@@ -253,7 +263,7 @@ class GeminiProvider(BaseAIProvider):
 
                     response = client.models.generate_content(
                         model=current_model,
-                        contents=prompt,
+                        contents=contents,
                         config=types.GenerateContentConfig(**config_args)
                     )
                     return response.text or ""
@@ -304,13 +314,22 @@ class GeminiProvider(BaseAIProvider):
         prompt: str,
         system_instruction: str = "",
         temperature: float = 0.3,
-        max_tokens: int = 2000
+        max_tokens: int = 2000,
+        media_parts: Optional[List[Dict[str, Any]]] = None,
     ) -> Generator[str, None, None]:
-        """Streams completion tokens using current Google GenAI SDK."""
+        """Streams completion tokens (with optional multimodal parts) using Google GenAI SDK."""
         if not self.is_available():
             raise RuntimeError("Gemini API key is not configured.")
         from google import genai
         from google.genai import types
+
+        contents: Any = prompt
+        if media_parts:
+            contents = [prompt] + [
+                types.Part.from_bytes(data=mp["data"], mime_type=mp["mime_type"])
+                for mp in media_parts
+                if mp.get("data") and mp.get("mime_type")
+            ]
 
         raw_models = [self.model]
         for fb_model in self.fallback_models:
@@ -329,7 +348,7 @@ class GeminiProvider(BaseAIProvider):
 
                 response_stream = client.models.generate_content_stream(
                     model=current_model,
-                    contents=prompt,
+                    contents=contents,
                     config=types.GenerateContentConfig(**config_args)
                 )
                 for chunk in response_stream:
@@ -347,7 +366,9 @@ class GeminiProvider(BaseAIProvider):
                 continue
 
         # If streaming failed completely, fallback to non-streaming text generator
-        full_text = self.generate_text(prompt, system_instruction, temperature, max_tokens)
+        full_text = self.generate_text(
+            prompt, system_instruction, temperature, max_tokens, media_parts=media_parts
+        )
         words = full_text.split(" ")
         for i in range(0, len(words), 3):
             yield " ".join(words[i:i+3]) + " "
@@ -382,12 +403,30 @@ class OpenAIProvider(BaseAIProvider):
             sanitized = re.sub(r'sk-[A-Za-z0-9-_]{20,}', '[REDACTED]', raw_err)
             return False, f"FAILED: {sanitized}"
 
+    @staticmethod
+    def _build_user_content(prompt: str, media_parts: Optional[List[Dict[str, Any]]] = None) -> Any:
+        image_parts = [
+            mp for mp in (media_parts or [])
+            if mp.get("data") and str(mp.get("mime_type", "")).startswith("image/")
+        ]
+        if not image_parts:
+            return prompt
+        content: List[Dict[str, Any]] = [{"type": "text", "text": prompt}]
+        for mp in image_parts:
+            b64 = base64.b64encode(mp["data"]).decode("ascii")
+            content.append({
+                "type": "image_url",
+                "image_url": {"url": f"data:{mp['mime_type']};base64,{b64}"},
+            })
+        return content
+
     def generate_text(
         self,
         prompt: str,
         system_instruction: str = "",
         temperature: float = 0.3,
-        max_tokens: int = 2000
+        max_tokens: int = 2000,
+        media_parts: Optional[List[Dict[str, Any]]] = None,
     ) -> str:
         if not self.is_available():
             raise RuntimeError("OpenAI API key is not configured.")
@@ -397,7 +436,7 @@ class OpenAIProvider(BaseAIProvider):
         messages = []
         if system_instruction:
             messages.append({"role": "system", "content": system_instruction})
-        messages.append({"role": "user", "content": prompt})
+        messages.append({"role": "user", "content": self._build_user_content(prompt, media_parts)})
 
         resp = client.chat.completions.create(
             model=self.model,
@@ -412,7 +451,8 @@ class OpenAIProvider(BaseAIProvider):
         prompt: str,
         system_instruction: str = "",
         temperature: float = 0.3,
-        max_tokens: int = 2000
+        max_tokens: int = 2000,
+        media_parts: Optional[List[Dict[str, Any]]] = None,
     ) -> Generator[str, None, None]:
         if not self.is_available():
             raise RuntimeError("OpenAI API key is not configured.")
@@ -422,7 +462,7 @@ class OpenAIProvider(BaseAIProvider):
         messages = []
         if system_instruction:
             messages.append({"role": "system", "content": system_instruction})
-        messages.append({"role": "user", "content": prompt})
+        messages.append({"role": "user", "content": self._build_user_content(prompt, media_parts)})
 
         stream = client.chat.completions.create(
             model=self.model,
@@ -461,8 +501,20 @@ class OfflineMockProvider(BaseAIProvider):
         prompt: str,
         system_instruction: str = "",
         temperature: float = 0.3,
-        max_tokens: int = 2000
+        max_tokens: int = 2000,
+        media_parts: Optional[List[Dict[str, Any]]] = None,
     ) -> str:
+        if media_parts:
+            names = ", ".join(mp.get("filename") or mp.get("mime_type", "file") for mp in media_parts)
+            doc_note = ""
+            if "ATTACHED DOCUMENT" in prompt.upper():
+                doc_note = "\n\nExtracted text from your attached document(s) was received and can be summarized once an online AI key is connected."
+            return (
+                f"I received your attachment(s): **{names}**.\n\n"
+                "Currently the tutor is running in **Offline Mode**, so visual reading of images/scanned PDFs "
+                "requires an active **Gemini** (recommended) or **OpenAI** API key configured in **Settings**."
+                f"{doc_note}"
+            )
         p_lower = prompt.lower()
 
         if any(w in p_lower for w in ["student message:", "hello", "hey"]) or re.search(r"\b(hi|hello|hey|good morning|good evening|thanks|thank you)\b", p_lower):
@@ -554,9 +606,12 @@ class OfflineMockProvider(BaseAIProvider):
         prompt: str,
         system_instruction: str = "",
         temperature: float = 0.3,
-        max_tokens: int = 2000
+        max_tokens: int = 2000,
+        media_parts: Optional[List[Dict[str, Any]]] = None,
     ) -> Generator[str, None, None]:
-        full_text = self.generate_text(prompt, system_instruction, temperature, max_tokens)
+        full_text = self.generate_text(
+            prompt, system_instruction, temperature, max_tokens, media_parts=media_parts
+        )
         words = full_text.split(" ")
         for i in range(0, len(words), 4):
             yield " ".join(words[i:i+4]) + " "
@@ -704,7 +759,8 @@ class AIProviderManager:
         prompt: str,
         system_instruction: str = "",
         temperature: float = 0.3,
-        max_tokens: int = 2000
+        max_tokens: int = 2000,
+        media_parts: Optional[List[Dict[str, Any]]] = None,
     ) -> Tuple[str, str, str, bool]:
         """Executes generation with full fallback chain:
 
@@ -712,13 +768,14 @@ class AIProviderManager:
         Returns: (text, provider_name, model_name, is_fallback)
         """
         settings.reload()
+        extra_kwargs: Dict[str, Any] = {"media_parts": media_parts} if media_parts else {}
 
         # 1. Try Gemini
         gemini = GeminiProvider()
         if gemini.is_available() and self.gemini_circuit.can_attempt():
             t0 = time.time()
             try:
-                text = gemini.generate_text(prompt, system_instruction, temperature, max_tokens)
+                text = gemini.generate_text(prompt, system_instruction, temperature, max_tokens, **extra_kwargs)
                 duration = (time.time() - t0) * 1000
                 self.gemini_circuit.record_success(duration)
                 return text, "Gemini", gemini.model, False
@@ -731,7 +788,7 @@ class AIProviderManager:
         if openai_p.is_available() and self.openai_circuit.can_attempt():
             t0 = time.time()
             try:
-                text = openai_p.generate_text(prompt, system_instruction, temperature, max_tokens)
+                text = openai_p.generate_text(prompt, system_instruction, temperature, max_tokens, **extra_kwargs)
                 duration = (time.time() - t0) * 1000
                 self.openai_circuit.record_success(duration)
                 return text, "OpenAI", openai_p.model, True
@@ -745,7 +802,7 @@ class AIProviderManager:
 
         # 3. Fallback to Offline Mock
         offline = OfflineMockProvider()
-        text = offline.generate_text(prompt, system_instruction, temperature, max_tokens)
+        text = offline.generate_text(prompt, system_instruction, temperature, max_tokens, **extra_kwargs)
         return text, "Offline", offline.get_model_name(), True
 
     def stream_text_with_resilience(
@@ -754,7 +811,8 @@ class AIProviderManager:
         system_instruction: str = "",
         temperature: float = 0.3,
         max_tokens: int = 2000,
-        preferred: Optional[str] = None
+        preferred: Optional[str] = None,
+        media_parts: Optional[List[Dict[str, Any]]] = None,
     ) -> Generator[Dict[str, Any], None, None]:
         """
         Executes streaming token generation with automatic circuit-breaker and mid-stream fallback:
@@ -767,6 +825,7 @@ class AIProviderManager:
         """
         settings.reload()
         choice = (preferred or os.getenv("AI_PROVIDER") or settings.PREFERRED_PROVIDER or "auto").strip().lower()
+        extra_kwargs: Dict[str, Any] = {"media_parts": media_parts} if media_parts else {}
 
         # Step 1: Decide initial provider
         can_try_gemini = False
@@ -786,7 +845,7 @@ class AIProviderManager:
             gemini_model = getattr(gemini, "model", gemini.get_model_name())
             try:
                 yield {"type": "provider_info", "provider": "Gemini", "model": gemini_model}
-                for chunk in gemini.stream_text(prompt, system_instruction, temperature, max_tokens):
+                for chunk in gemini.stream_text(prompt, system_instruction, temperature, max_tokens, **extra_kwargs):
                     emitted_any = True
                     yield {"type": "token", "text": chunk}
                 duration = (time.time() - t0) * 1000
@@ -814,7 +873,7 @@ class AIProviderManager:
             openai_model = getattr(openai_p, "model", openai_p.get_model_name())
             try:
                 yield {"type": "provider_info", "provider": "OpenAI", "model": openai_model}
-                for chunk in openai_p.stream_text(prompt, system_instruction, temperature, max_tokens):
+                for chunk in openai_p.stream_text(prompt, system_instruction, temperature, max_tokens, **extra_kwargs):
                     emitted_any = True
                     yield {"type": "token", "text": chunk}
                 duration = (time.time() - t0) * 1000
@@ -840,7 +899,7 @@ class AIProviderManager:
         # Fallback to OfflineMockProvider
         offline = OfflineMockProvider()
         yield {"type": "provider_info", "provider": "Offline", "model": offline.get_model_name()}
-        for chunk in offline.stream_text(prompt, system_instruction, temperature, max_tokens):
+        for chunk in offline.stream_text(prompt, system_instruction, temperature, max_tokens, **extra_kwargs):
             yield {"type": "token", "text": chunk}
         yield {"type": "done", "provider": "Offline", "model": offline.get_model_name()}
 

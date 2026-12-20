@@ -19,6 +19,7 @@ export function streamChat(
     subjectId?: number;
     style?: string;
     conversationId?: number;
+    attachmentIds?: string[];
   },
   callbacks: StreamCallbacks,
   abortSignal?: AbortSignal
@@ -38,6 +39,7 @@ export function streamChat(
           subject_id: params.subjectId,
           style: params.style || 'Simple explanation',
           conversation_id: params.conversationId,
+          attachment_ids: params.attachmentIds || [],
         }),
         signal: abortSignal,
       });

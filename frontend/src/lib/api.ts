@@ -13,6 +13,7 @@ import {
   DashboardSummary,
   ProviderTelemetry,
   CitationItem,
+  ChatAttachmentItem,
   QuizAttempt,
   StudyPlanItem,
   StudyTaskItem,
@@ -502,8 +503,55 @@ export const api = {
           // ignore
         }
       }
-      return { ...m, citations };
+      let attachments: ChatAttachmentItem[] = Array.isArray(m.attachments) ? m.attachments : [];
+      if (attachments.length === 0 && m.tool_calls_json) {
+        try {
+          const parsed = JSON.parse(m.tool_calls_json);
+          if (parsed && Array.isArray(parsed.attachments)) {
+            attachments = parsed.attachments;
+          }
+        } catch {
+          // ignore
+        }
+      }
+      return { ...m, citations, attachments };
     });
+  },
+
+  async uploadChatAttachment(file: File): Promise<ChatAttachmentItem> {
+    const form = new FormData();
+    form.append('file', file, file.name);
+    const res = await apiFetch(`${API_BASE}/chat/attachments`, {
+      method: 'POST',
+      body: form,
+    });
+    return handleResponse<ChatAttachmentItem>(res);
+  },
+
+  async deleteChatAttachment(attachmentId: string): Promise<void> {
+    const res = await apiFetch(`${API_BASE}/chat/attachments/${encodeURIComponent(attachmentId)}`, {
+      method: 'DELETE',
+    });
+    await handleResponse(res);
+  },
+
+  getAttachmentAbsoluteUrl(previewUrl: string): string {
+    if (!previewUrl) return '';
+    if (previewUrl.startsWith('http://') || previewUrl.startsWith('https://') || previewUrl.startsWith('blob:')) {
+      return previewUrl;
+    }
+    const base = API_BASE.replace(/\/api\/v1$/, '');
+    return `${base}${previewUrl.startsWith('/') ? previewUrl : `/${previewUrl}`}`;
+  },
+
+  async fetchChatAttachmentBlobUrl(previewUrl: string): Promise<string> {
+    const fullUrl = this.getAttachmentAbsoluteUrl(previewUrl);
+    const res = await apiFetch(fullUrl);
+    if (!res.ok) {
+      throw new Error(`Failed to load attachment (${res.status})`);
+    }
+    const blob = await res.blob();
+    return URL.createObjectURL(blob);
   },
 
   async askQuestion(data: {
@@ -511,6 +559,7 @@ export const api = {
     conversation_id?: number;
     subject_id?: number;
     style?: string;
+    attachment_ids?: string[];
   }): Promise<{
     answer: string;
     citations: CitationItem[];
@@ -519,6 +568,7 @@ export const api = {
     model_used: string;
     is_fallback: boolean;
     conversation_id: number;
+    attachments?: ChatAttachmentItem[];
   }> {
     const res = await apiFetch(`${API_BASE}/chat/ask`, {
       method: 'POST',

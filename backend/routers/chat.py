@@ -5,7 +5,8 @@ import json
 import asyncio
 import anyio
 from typing import List, Dict, Any, Optional, AsyncGenerator
-from fastapi import APIRouter, Depends, HTTPException, status, Request, Query
+from fastapi import APIRouter, Depends, HTTPException, status, Request, Query, UploadFile, File
+from fastapi.responses import FileResponse
 from sqlalchemy.orm import Session
 from sse_starlette.sse import EventSourceResponse
 
@@ -14,6 +15,7 @@ from backend.logging_config import logger
 from backend.deps import get_db_session, get_optional_current_user
 from backend.schemas import (
     ApiResponse,
+    ChatAttachmentItem,
     ChatQueryRequest,
     ChatQueryResponse,
     CitationItem,
@@ -50,8 +52,100 @@ from services.tutor_service import (
 )
 from rag.retriever import retrieve_chunks, build_context_block, RetrievalResult
 from models.ai_provider import AIProviderManager
+from services.chat_attachment_service import (
+    save_chat_attachment,
+    get_attachment_file_for_user,
+    delete_attachment_for_user,
+    load_attachments_for_chat,
+    extract_attachments_from_tool_calls_json,
+)
 
 router = APIRouter(prefix="/api/v1/chat", tags=["Chat & AI Tutor"])
+
+
+# ============================================================================
+# Chat Attachments (Images & Documents for AI Academic Tutor)
+# ============================================================================
+
+@router.post("/attachments", response_model=ApiResponse[ChatAttachmentItem])
+async def upload_chat_attachment(
+    file: UploadFile = File(...),
+    db: Session = Depends(get_db_session),
+    user: Optional[User] = Depends(get_optional_current_user),
+):
+    """Uploads an image or document to attach directly to an AI Academic Tutor message."""
+    user_id = _resolve_user_id(db, user)
+    file_bytes = await file.read()
+    filename = file.filename or "attachment"
+    try:
+        meta = await anyio.to_thread.run_sync(
+            lambda: save_chat_attachment(
+                file_bytes=file_bytes,
+                original_filename=filename,
+                user_id=user_id,
+                content_type_hint=file.content_type,
+            )
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc))
+    except Exception as exc:
+        logger.error(f"Chat attachment upload error: {exc}", exc_info=True)
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail="Failed to process attached file.",
+        )
+
+    return ApiResponse(
+        success=True,
+        data=ChatAttachmentItem(**meta),
+        message=f"Attached '{meta['filename']}' successfully.",
+    )
+
+
+@router.get("/attachments/{attachment_id}/content")
+def get_chat_attachment_content(
+    attachment_id: str,
+    db: Session = Depends(get_db_session),
+    user: Optional[User] = Depends(get_optional_current_user),
+):
+    """Streams an attached image or document safely for the owning student."""
+    user_id = _resolve_user_id(db, user)
+    try:
+        file_path, media_type, filename = get_attachment_file_for_user(attachment_id, user_id)
+    except ValueError as exc:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc))
+    except PermissionError as exc:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=str(exc))
+    except FileNotFoundError as exc:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc))
+
+    disposition = "inline" if media_type.startswith("image/") or media_type == "application/pdf" else "attachment"
+    return FileResponse(
+        path=file_path,
+        media_type=media_type,
+        filename=filename,
+        content_disposition_type=disposition,
+        headers={"X-Content-Type-Options": "nosniff", "Cache-Control": "private, max-age=3600"},
+    )
+
+
+@router.delete("/attachments/{attachment_id}", response_model=ApiResponse[Dict[str, Any]])
+def remove_chat_attachment(
+    attachment_id: str,
+    db: Session = Depends(get_db_session),
+    user: Optional[User] = Depends(get_optional_current_user),
+):
+    """Deletes a staged chat attachment owned by the current student."""
+    user_id = _resolve_user_id(db, user)
+    try:
+        delete_attachment_for_user(attachment_id, user_id)
+    except ValueError as exc:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc))
+    except PermissionError as exc:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=str(exc))
+    except FileNotFoundError as exc:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc))
+    return ApiResponse(success=True, data={"deleted": True, "id": attachment_id})
 
 
 def _resolve_user_id(db: Session, user: Optional[User]) -> int:
@@ -141,28 +235,58 @@ def ask_ai_tutor(
     db: Session = Depends(get_db_session),
     user: Optional[User] = Depends(get_optional_current_user)
 ):
-    """Processes an academic query with RAG retrieval and LLM response."""
+    """Processes an academic query (with optional image/document attachments) and LLM response."""
     user_id = _resolve_user_id(db, user)
 
+    question_text = (req.question or "").strip()
+    if not question_text and not req.attachment_ids:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Please enter a question or attach an image/document.",
+        )
+
+    attached_bundle: Dict[str, Any] = {
+        "metadata": [],
+        "media_parts": [],
+        "context_text": "",
+        "sources": [],
+    }
+    if req.attachment_ids:
+        try:
+            attached_bundle = load_attachments_for_chat(req.attachment_ids, user_id=user_id)
+        except ValueError as exc:
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc))
+        except PermissionError as exc:
+            raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=str(exc))
+        except FileNotFoundError as exc:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc))
+
+    attached_meta = attached_bundle["metadata"]
+    if not question_text:
+        names = ", ".join(a["filename"] for a in attached_meta[:2])
+        question_text = f"Please analyze the attached file(s): {names}" if names else "Please analyze the attached file(s)."
 
     # 1. Manage Conversation
     conv = None
     if req.conversation_id:
         conv = get_conversation_by_id(db, req.conversation_id)
     if not conv:
+        title_seed = question_text if question_text else (attached_meta[0]["filename"] if attached_meta else "Academic Chat")
         conv = create_conversation(
             db=db,
             user_id=user_id,
-            title=req.question[:60] if req.question else "Academic Chat",
+            title=title_seed[:60],
             subject_id=req.subject_id
         )
 
     # 2. Record User Message & release DB lock before external LLM call
+    tool_meta_json = json.dumps({"attachments": attached_meta}) if attached_meta else None
     add_message(
         db=db,
         conversation_id=conv.id,
         role="user",
-        content=req.question
+        content=question_text,
+        tool_calls_json=tool_meta_json,
     )
     history_text = _format_recent_history(db, conv.id)
     db_docs = _load_doc_map(db, user_id=user_id)
@@ -173,15 +297,18 @@ def ask_ai_tutor(
         v_store.hydrate_from_db(db)
     db.commit()
 
-    # 3. Call Tutor Service (RAG + Syllabus + Intent + AI Provider)
+    # 3. Call Tutor Service (RAG + Attachments + Syllabus + Intent + AI Provider)
     tutor_resp: TutorResponse = ask_tutor(
-        query=req.question,
+        query=question_text,
         subject_id=req.subject_id,
         answer_mode=req.style,
         db_docs=db_docs,
         user_id=user_id,
         conversation_history=history_text,
         syllabus_context=syllabus_context,
+        attached_context=attached_bundle["context_text"],
+        attached_sources=attached_bundle["sources"],
+        media_parts=attached_bundle["media_parts"],
     )
 
     citations = [
@@ -214,7 +341,8 @@ def ask_ai_tutor(
             model_used=tutor_resp.model_used,
             is_fallback=(tutor_resp.source_mode == "offline"),
             context_chunks_used=len(citations),
-            conversation_id=conv.id
+            conversation_id=conv.id,
+            attachments=[ChatAttachmentItem(**m) for m in attached_meta],
         )
     )
 
@@ -230,27 +358,58 @@ async def _stream_chat_events(
     style: str,
     conversation_id: Optional[int],
     db: Session,
-    user_id: int
+    user_id: int,
+    attachment_ids: Optional[List[str]] = None,
 ) -> AsyncGenerator[dict, None]:
-    """Generates SSE events with keepalive, client disconnect detection, and mid-stream fallback."""
+    """Generates SSE events with keepalive, multimodal attachments, and mid-stream fallback."""
+    attached_bundle: Dict[str, Any] = {
+        "metadata": [],
+        "media_parts": [],
+        "context_text": "",
+        "sources": [],
+    }
+    if attachment_ids:
+        try:
+            attached_bundle = load_attachments_for_chat(attachment_ids, user_id=user_id)
+        except Exception as exc:
+            yield {
+                "event": "error",
+                "data": json.dumps({"code": "ATTACHMENT_ERROR", "message": str(exc)}),
+            }
+            return
+
+    attached_meta = attached_bundle["metadata"]
+    media_parts = attached_bundle["media_parts"]
+    attached_context = attached_bundle["context_text"]
+    attached_sources = attached_bundle["sources"]
+    has_attachments = bool(attached_meta)
+
+    clean_q = (question or "").strip()
+    if not clean_q and has_attachments:
+        names = ", ".join(a["filename"] for a in attached_meta[:2])
+        clean_q = f"Please analyze the attached file(s): {names}" if names else "Please analyze the attached file(s)."
+
     # 1. Manage Conversation
     conv = None
     if conversation_id:
         conv = get_conversation_by_id(db, conversation_id)
     if not conv:
+        title_seed = clean_q if clean_q else (attached_meta[0]["filename"] if attached_meta else "Academic Chat")
         conv = create_conversation(
             db=db,
             user_id=user_id,
-            title=question[:60] if question else "Academic Chat",
+            title=title_seed[:60],
             subject_id=subject_id
         )
 
     # 2. Record User Message and commit immediately so no SQLite write lock is held during streaming
+    tool_meta_json = json.dumps({"attachments": attached_meta}) if attached_meta else None
     add_message(
         db=db,
         conversation_id=conv.id,
         role="user",
-        content=question
+        content=clean_q,
+        tool_calls_json=tool_meta_json,
     )
     history_text = _format_recent_history(db, conv.id)
     db_docs = _load_doc_map(db, user_id=user_id)
@@ -263,7 +422,7 @@ async def _stream_chat_events(
     db.commit()
 
     try:
-        is_greeting = is_conversational_message(question)
+        is_greeting = is_conversational_message(clean_q) and not has_attachments
         mode_instruction = ANSWER_MODES.get(style, ANSWER_MODES[DEFAULT_ANSWER_MODE])
         sources: List[Dict[str, Any]] = []
 
@@ -280,29 +439,35 @@ async def _stream_chat_events(
                 })
             }
             system_prompt, user_prompt = _build_conversational_prompt(
-                question, mode_instruction, syllabus_context=syllabus_context
+                clean_q, mode_instruction, syllabus_context=syllabus_context
             )
         else:
             # Event: Initial Status
+            status_msg = (
+                "Analyzing attached files & searching course notes..."
+                if has_attachments
+                else "Searching course materials..."
+            )
             yield {
                 "event": "status",
-                "data": json.dumps({"stage": "retrieving", "message": "Searching course materials..."})
+                "data": json.dumps({"stage": "retrieving", "message": status_msg})
             }
 
             # 3. Retrieve relevant chunks (RAG) off the event loop & filter irrelevant hits
             retrieval: RetrievalResult = await anyio.to_thread.run_sync(
                 lambda: retrieve_chunks(
-                    query=question,
+                    query=clean_q,
                     top_k=settings.RAG_TOP_K,
                     subject_id=subject_id,
                     user_id=user_id,
                 )
             )
-            relevant_chunks = filter_relevant_chunks(question, retrieval.chunks)
-            has_material = len(relevant_chunks) > 0
-            sources = _build_sources(relevant_chunks, db_docs) if has_material else []
+            relevant_chunks = filter_relevant_chunks(clean_q, retrieval.chunks)
+            rag_sources = _build_sources(relevant_chunks, db_docs) if relevant_chunks else []
+            sources = list(attached_sources) + rag_sources
+            has_material = bool(relevant_chunks or (attached_context and attached_context.strip()))
 
-            # Event: Sources / Citations (only when chunks actually match the question)
+            # Event: Sources / Citations (attached doc citations + matching RAG chunks)
             if sources:
                 yield {
                     "event": "source",
@@ -314,19 +479,34 @@ async def _stream_chat_events(
                 "event": "agent_step",
                 "data": json.dumps({
                     "agent": "AI Tutor",
-                    "action": "Thinking through syllabus context, retrieved notes, and academic concepts"
+                    "action": (
+                        "Examining attached images/documents alongside syllabus context"
+                        if has_attachments
+                        else "Thinking through syllabus context, retrieved notes, and academic concepts"
+                    )
                 })
             }
 
             # 4. Prompt Assembly
             if has_material:
-                context_block = build_context_block(relevant_chunks)
+                sections: List[str] = []
+                if attached_context and attached_context.strip():
+                    sections.append(f"ATTACHED FILES IN THIS MESSAGE:\n{attached_context.strip()}")
+                if relevant_chunks:
+                    sections.append(build_context_block(relevant_chunks))
+                context_block = "\n\n---\n\n".join(sections)
                 system_prompt, user_prompt = _build_grounded_prompt(
-                    question, context_block, mode_instruction, syllabus_context=syllabus_context
+                    clean_q, context_block, mode_instruction, syllabus_context=syllabus_context
                 )
             else:
                 system_prompt, user_prompt = _build_general_prompt(
-                    question, mode_instruction, syllabus_context=syllabus_context
+                    clean_q, mode_instruction, syllabus_context=syllabus_context
+                )
+
+            if media_parts:
+                system_prompt += (
+                    "\n\nThe student attached image(s) or scanned document(s) to this message. "
+                    "Inspect every visual detail carefully (equations, diagrams, handwriting, code, screenshots) and answer directly."
                 )
 
         if history_text:
@@ -343,11 +523,13 @@ async def _stream_chat_events(
         full_answer = ""
         current_model = "local"
         _SENTINEL = object()
+        stream_kwargs: Dict[str, Any] = {"media_parts": media_parts} if media_parts else {}
         stream_iter = mgr.stream_text_with_resilience(
             prompt=user_prompt,
             system_instruction=system_prompt,
             temperature=0.3,
-            max_tokens=2000
+            max_tokens=2000,
+            **stream_kwargs,
         )
 
         try:
@@ -468,6 +650,11 @@ async def stream_chat_post(
     user: Optional[User] = Depends(get_optional_current_user)
 ):
     """Server-Sent Events (SSE) streaming endpoint for AI Tutor (POST JSON body)."""
+    if not (body.question or "").strip() and not body.attachment_ids:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Please enter a question or attach an image/document.",
+        )
     user_id = _resolve_user_id(db, user)
     return EventSourceResponse(
         _stream_chat_events(
@@ -477,7 +664,8 @@ async def stream_chat_post(
             style=body.style,
             conversation_id=body.conversation_id,
             db=db,
-            user_id=user_id
+            user_id=user_id,
+            attachment_ids=body.attachment_ids,
         ),
         ping=15,
         headers={
@@ -582,7 +770,14 @@ def get_conversation_history(
     if not conv:
         raise HTTPException(status_code=404, detail="Conversation not found.")
     msgs = get_messages(db, conversation_id=conversation_id)
+    results: List[MessageResponse] = []
+    for m in msgs:
+        resp = MessageResponse.model_validate(m)
+        raw_atts = extract_attachments_from_tool_calls_json(m.tool_calls_json)
+        if raw_atts:
+            resp.attachments = [ChatAttachmentItem(**a) for a in raw_atts if isinstance(a, dict) and a.get("id")]
+        results.append(resp)
     return ApiResponse(
         success=True,
-        data=[MessageResponse.model_validate(m) for m in msgs]
+        data=results
     )

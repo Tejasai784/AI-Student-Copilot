@@ -190,12 +190,25 @@ class CitationItem(BaseModel):
     chunk_id: Optional[str] = None
 
 
+class ChatAttachmentItem(BaseModel):
+    id: str
+    filename: str
+    kind: str  # "image" | "document"
+    content_type: str
+    size_bytes: int
+    preview_url: str
+    total_pages: int = 0
+    char_count: int = 0
+    is_scanned_pdf: bool = False
+
+
 class ChatQueryRequest(BaseModel):
-    question: str = Field(..., min_length=1)
+    question: str = ""
     subject_id: Optional[int] = None
     difficulty: str = "medium"
     style: str = "Simple explanation"
     conversation_id: Optional[int] = None
+    attachment_ids: List[str] = Field(default_factory=list)
 
 
 class ChatQueryResponse(BaseModel):
@@ -207,13 +220,15 @@ class ChatQueryResponse(BaseModel):
     is_fallback: bool = False
     context_chunks_used: int = 0
     conversation_id: Optional[int] = None
+    attachments: List[ChatAttachmentItem] = Field(default_factory=list)
 
 
 class ChatStreamRequest(BaseModel):
-    question: str = Field(..., min_length=1)
+    question: str = ""
     subject_id: Optional[int] = None
     style: str = "Simple explanation"
     conversation_id: Optional[int] = None
+    attachment_ids: List[str] = Field(default_factory=list)
 
 
 class ConversationCreateRequest(BaseModel):
@@ -243,6 +258,7 @@ class MessageResponse(BaseModel):
     agent_name: Optional[str] = None
     tool_calls_json: Optional[str] = None
     citations_json: Optional[str] = None
+    attachments: List[ChatAttachmentItem] = Field(default_factory=list)
     created_at: datetime
 
     model_config = ConfigDict(from_attributes=True)

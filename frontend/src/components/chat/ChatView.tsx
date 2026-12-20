@@ -22,11 +22,34 @@ import {
   VolumeX,
   Radio,
   Loader2,
+  Paperclip,
+  Image as ImageIcon,
+  Upload,
 } from 'lucide-react';
 import { api } from '../../lib/api';
 import { streamChat } from '../../lib/streaming';
 import { useVoiceAssistant } from '../../hooks/useVoiceAssistant';
-import { Conversation, Message, CitationItem, Subject } from '../../types';
+import { Conversation, Message, CitationItem, Subject, ChatAttachmentItem } from '../../types';
+import {
+  StagedAttachment,
+  StagedAttachmentsBar,
+  MessageAttachmentsGrid,
+  ImageLightboxModal,
+} from './ChatAttachmentPreview';
+
+const IMAGE_ACCEPT = 'image/png,image/jpeg,image/webp,image/gif,.png,.jpg,.jpeg,.webp,.gif';
+const DOC_ACCEPT = '.pdf,.docx,.txt,.md,.csv,.json';
+const MAX_ATTACHMENTS = 5;
+const IMAGE_EXTENSIONS = new Set(['.png', '.jpg', '.jpeg', '.webp', '.gif']);
+
+function isImageFile(file: File): boolean {
+  if (file.type && file.type.startsWith('image/')) return true;
+  const dot = file.name.lastIndexOf('.');
+  if (dot >= 0) {
+    return IMAGE_EXTENSIONS.has(file.name.slice(dot).toLowerCase());
+  }
+  return false;
+}
 
 export const ChatView: React.FC = () => {
   const [conversations, setConversations] = useState<Conversation[]>([]);
@@ -49,10 +72,20 @@ export const ChatView: React.FC = () => {
   // Citations Drawer
   const [selectedCitations, setSelectedCitations] = useState<CitationItem[] | null>(null);
 
+  // Attachments State (Images & Documents)
+  const [stagedAttachments, setStagedAttachments] = useState<StagedAttachment[]>([]);
+  const [attachMenuOpen, setAttachMenuOpen] = useState(false);
+  const [isDraggingOver, setIsDraggingOver] = useState(false);
+  const [lightboxImage, setLightboxImage] = useState<{ url: string; title: string } | null>(null);
+
   const abortControllerRef = useRef<AbortController | null>(null);
   const messagesEndRef = useRef<HTMLDivElement>(null);
   const sendFnRef = useRef<(overrideText?: string) => void>(() => {});
   const autoSpeakRef = useRef(false);
+  const imageInputRef = useRef<HTMLInputElement>(null);
+  const docInputRef = useRef<HTMLInputElement>(null);
+  const attachMenuRef = useRef<HTMLDivElement>(null);
+  const dragDepthRef = useRef(0);
 
   const activeSubjectName = subjects.find((s) => s.id === selectedSubjectId)?.name;
 
@@ -135,26 +168,174 @@ export const ChatView: React.FC = () => {
     }
   };
 
+  // Close attach popover when clicking outside
+  useEffect(() => {
+    const handleClickOutside = (e: MouseEvent) => {
+      if (attachMenuRef.current && !attachMenuRef.current.contains(e.target as Node)) {
+        setAttachMenuOpen(false);
+      }
+    };
+    document.addEventListener('mousedown', handleClickOutside);
+    return () => document.removeEventListener('mousedown', handleClickOutside);
+  }, []);
+
   // Scroll to bottom when messages update
   useEffect(() => {
     messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' });
   }, [messages, streamTokens]);
 
+  const queueFilesForUpload = async (fileList: File[]) => {
+    if (!fileList || fileList.length === 0) return;
+    setChatError(null);
+    setAttachMenuOpen(false);
+
+    const remainingSlots = MAX_ATTACHMENTS - stagedAttachments.length;
+    if (remainingSlots <= 0) {
+      setChatError(`You can attach up to ${MAX_ATTACHMENTS} files per message.`);
+      return;
+    }
+
+    const toProcess = fileList.slice(0, remainingSlots);
+    if (fileList.length > remainingSlots) {
+      setChatError(`Only the first ${remainingSlots} file(s) were added (max ${MAX_ATTACHMENTS} per message).`);
+    }
+
+    const newStaged: StagedAttachment[] = toProcess.map((file, idx) => {
+      const img = isImageFile(file);
+      return {
+        localId: `${Date.now()}_${idx}_${Math.random().toString(36).slice(2, 7)}`,
+        file,
+        kind: img ? 'image' : 'document',
+        localPreviewUrl: img ? URL.createObjectURL(file) : undefined,
+        uploading: true,
+      };
+    });
+
+    setStagedAttachments((prev) => [...prev, ...newStaged]);
+
+    await Promise.all(
+      newStaged.map(async (entry) => {
+        try {
+          const uploaded = await api.uploadChatAttachment(entry.file);
+          setStagedAttachments((prev) =>
+            prev.map((s) =>
+              s.localId === entry.localId
+                ? { ...s, uploading: false, uploaded, kind: uploaded.kind, error: undefined }
+                : s
+            )
+          );
+        } catch (err: any) {
+          setStagedAttachments((prev) =>
+            prev.map((s) =>
+              s.localId === entry.localId
+                ? { ...s, uploading: false, error: err?.message || 'Upload failed' }
+                : s
+            )
+          );
+        }
+      })
+    );
+  };
+
+  const handleRemoveStaged = (localId: string) => {
+    const target = stagedAttachments.find((s) => s.localId === localId);
+    if (target?.localPreviewUrl) {
+      URL.revokeObjectURL(target.localPreviewUrl);
+    }
+    if (target?.uploaded?.id) {
+      api.deleteChatAttachment(target.uploaded.id).catch(() => {});
+    }
+    setStagedAttachments((prev) => prev.filter((s) => s.localId !== localId));
+  };
+
+  const handleTextareaPaste = (e: React.ClipboardEvent<HTMLTextAreaElement>) => {
+    const items = e.clipboardData?.items;
+    if (!items) return;
+    const pastedFiles: File[] = [];
+    for (let i = 0; i < items.length; i++) {
+      const item = items[i];
+      if (item.kind === 'file') {
+        const f = item.getAsFile();
+        if (f) {
+          const ext = f.type.split('/')[1] || 'png';
+          const named =
+            f.name && f.name !== 'image.png'
+              ? f
+              : new File([f], `screenshot_${Date.now()}.${ext === 'jpeg' ? 'jpg' : ext}`, {
+                  type: f.type || 'image/png',
+                });
+          pastedFiles.push(named);
+        }
+      }
+    }
+    if (pastedFiles.length > 0) {
+      e.preventDefault();
+      void queueFilesForUpload(pastedFiles);
+    }
+  };
+
+  const handleDragEnter = (e: React.DragEvent<HTMLDivElement>) => {
+    e.preventDefault();
+    if (e.dataTransfer?.types?.includes('Files')) {
+      dragDepthRef.current += 1;
+      setIsDraggingOver(true);
+    }
+  };
+
+  const handleDragOver = (e: React.DragEvent<HTMLDivElement>) => {
+    e.preventDefault();
+  };
+
+  const handleDragLeave = (e: React.DragEvent<HTMLDivElement>) => {
+    e.preventDefault();
+    dragDepthRef.current = Math.max(0, dragDepthRef.current - 1);
+    if (dragDepthRef.current === 0) setIsDraggingOver(false);
+  };
+
+  const handleDrop = (e: React.DragEvent<HTMLDivElement>) => {
+    e.preventDefault();
+    dragDepthRef.current = 0;
+    setIsDraggingOver(false);
+    const files = Array.from(e.dataTransfer?.files || []);
+    if (files.length > 0) {
+      void queueFilesForUpload(files);
+    }
+  };
+
+  const hasUploadingAttachments = stagedAttachments.some((a) => a.uploading);
+  const readyAttachments: ChatAttachmentItem[] = stagedAttachments
+    .filter((a) => a.uploaded && !a.error)
+    .map((a) => a.uploaded!);
+
   const handleSend = async (overrideText?: string) => {
-    const q = (overrideText ?? inputQuestion).trim();
-    if (!q || isStreaming) return;
+    if (isStreaming || hasUploadingAttachments) return;
+    const rawQ = (overrideText ?? inputQuestion).trim();
+    const attachmentIds = readyAttachments.map((a) => a.id);
+    if (!rawQ && attachmentIds.length === 0) return;
+
+    const q =
+      rawQ ||
+      `Please analyze the attached file(s): ${readyAttachments
+        .map((a) => a.filename)
+        .slice(0, 2)
+        .join(', ')}`;
+
+    // Capture optimistic attachment metadata and release local previews
+    const sentAttachments = [...readyAttachments];
+    stagedAttachments.forEach((s) => {
+      if (s.localPreviewUrl) URL.revokeObjectURL(s.localPreviewUrl);
+    });
+    setStagedAttachments([]);
 
     voice.stopSpeaking();
     setChatError(null);
-    if (overrideText === undefined) {
-      setInputQuestion('');
-    } else {
-      setInputQuestion('');
-    }
+    setInputQuestion('');
     setIsStreaming(true);
     setStreamTokens('');
     setStreamSources([]);
-    setStreamStage('Initializing tutor...');
+    setStreamStage(
+      sentAttachments.length > 0 ? 'Reading attached files...' : 'Initializing tutor...'
+    );
     setStreamProviderNotice(null);
 
     if (autoSpeakRef.current) {
@@ -167,6 +348,7 @@ export const ChatView: React.FC = () => {
       conversation_id: activeConvId || 0,
       role: 'user',
       content: q,
+      attachments: sentAttachments,
       created_at: new Date().toISOString(),
     };
     setMessages((prev) => [...prev, tempUserMsg]);
@@ -184,6 +366,7 @@ export const ChatView: React.FC = () => {
           subjectId: selectedSubjectId,
           style: style,
           conversationId: activeConvId || undefined,
+          attachmentIds: attachmentIds,
         },
         {
           onStatus: (stage, msg, provider, model) => {
@@ -239,6 +422,7 @@ export const ChatView: React.FC = () => {
                 subject_id: selectedSubjectId,
                 style: style,
                 conversation_id: activeConvId || undefined,
+                attachment_ids: attachmentIds,
               });
               if (!activeConvId) {
                 setActiveConvId(directResp.conversation_id);
@@ -338,7 +522,23 @@ export const ChatView: React.FC = () => {
       </div>
 
       {/* 2. Main Chat Reading Column (~720px) */}
-      <div className="flex-1 flex flex-col h-full overflow-hidden">
+      <div
+        className="relative flex-1 flex flex-col h-full overflow-hidden"
+        onDragEnter={handleDragEnter}
+        onDragOver={handleDragOver}
+        onDragLeave={handleDragLeave}
+        onDrop={handleDrop}
+      >
+        {/* Drag-and-drop overlay */}
+        {isDraggingOver && (
+          <div className="absolute inset-0 z-40 bg-canvas/85 backdrop-blur-sm border-2 border-dashed border-focus rounded-xl m-2 flex flex-col items-center justify-center gap-2 pointer-events-none">
+            <div className="h-14 w-14 rounded-2xl bg-focus/15 text-focus flex items-center justify-center">
+              <Upload size={28} />
+            </div>
+            <p className="font-heading font-bold text-base text-ink">Drop images or documents here</p>
+            <p className="text-xs text-ink-muted">PNG, JPG, WEBP, GIF, PDF, DOCX, TXT, MD, CSV, JSON</p>
+          </div>
+        )}
         {/* Top Control Bar + Voice Assistant Toolbar */}
         <div className="border-b border-border bg-surface px-4 py-2 flex flex-wrap items-center justify-between gap-2 flex-shrink-0">
           <div className="flex flex-wrap items-center gap-3">
@@ -520,9 +720,17 @@ export const ChatView: React.FC = () => {
                   className={`flex flex-col ${isUser ? 'items-end' : 'items-start'}`}
                 >
                   {isUser ? (
-                    /* Student Question Bubble */
-                    <div className="max-w-[85%] rounded-2xl rounded-tr-sm bg-focus/10 text-ink border border-focus/20 px-4 py-3 text-sm leading-relaxed shadow-sm">
-                      {m.content}
+                    /* Student Question Bubble + Attached Images/Documents */
+                    <div className="max-w-[85%] flex flex-col items-end">
+                      {m.attachments && m.attachments.length > 0 && (
+                        <MessageAttachmentsGrid
+                          attachments={m.attachments}
+                          onPreviewImage={(url, title) => setLightboxImage({ url, title })}
+                        />
+                      )}
+                      <div className="rounded-2xl rounded-tr-sm bg-focus/10 text-ink border border-focus/20 px-4 py-3 text-sm leading-relaxed shadow-sm">
+                        {m.content}
+                      </div>
                     </div>
                   ) : (
                     /* AI Assistant Response — Full-width Prose per §7A */
@@ -712,10 +920,100 @@ export const ChatView: React.FC = () => {
               </div>
             )}
 
+            {/* Staged Image & Document Attachments Preview Tray */}
+            <StagedAttachmentsBar
+              items={stagedAttachments}
+              onRemove={handleRemoveStaged}
+              onPreviewImage={(url, title) => setLightboxImage({ url, title })}
+            />
+
+            {/* Hidden file inputs for Images & Documents */}
+            <input
+              ref={imageInputRef}
+              type="file"
+              accept={IMAGE_ACCEPT}
+              multiple
+              className="hidden"
+              onChange={(e) => {
+                const files = Array.from(e.target.files || []);
+                e.target.value = '';
+                void queueFilesForUpload(files);
+              }}
+            />
+            <input
+              ref={docInputRef}
+              type="file"
+              accept={DOC_ACCEPT}
+              multiple
+              className="hidden"
+              onChange={(e) => {
+                const files = Array.from(e.target.files || []);
+                e.target.value = '';
+                void queueFilesForUpload(files);
+              }}
+            />
+
             <div className="relative flex items-center rounded-xl bg-canvas border border-border focus-within:border-focus focus-within:ring-1 focus-within:ring-focus transition-all shadow-sm">
+              {/* Attach Button + Menu (Images & Documents) */}
+              <div ref={attachMenuRef} className="absolute left-2 flex items-center z-10">
+                <button
+                  type="button"
+                  onClick={() => setAttachMenuOpen((prev) => !prev)}
+                  disabled={isStreaming || stagedAttachments.length >= MAX_ATTACHMENTS}
+                  title="Attach image or document"
+                  aria-label="Attach image or document"
+                  className={`p-2 rounded-lg transition-colors ${
+                    attachMenuOpen || readyAttachments.length > 0
+                      ? 'bg-focus/15 text-focus'
+                      : 'bg-surface-muted hover:bg-border text-ink-muted hover:text-ink disabled:opacity-40'
+                  }`}
+                >
+                  <Paperclip size={16} />
+                </button>
+
+                {attachMenuOpen && (
+                  <div className="absolute bottom-12 left-0 w-56 rounded-xl bg-surface border border-border shadow-xl p-1.5 space-y-1 z-30">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setAttachMenuOpen(false);
+                        imageInputRef.current?.click();
+                      }}
+                      className="w-full flex items-center gap-2.5 px-3 py-2 rounded-lg hover:bg-surface-muted text-left transition-colors"
+                    >
+                      <div className="h-8 w-8 rounded-lg bg-focus/10 text-focus flex items-center justify-center flex-shrink-0">
+                        <ImageIcon size={16} />
+                      </div>
+                      <div className="min-w-0">
+                        <p className="text-xs font-semibold text-ink">Attach Image</p>
+                        <p className="text-[10px] text-ink-muted">PNG, JPG, WEBP, GIF · max 10MB</p>
+                      </div>
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setAttachMenuOpen(false);
+                        docInputRef.current?.click();
+                      }}
+                      className="w-full flex items-center gap-2.5 px-3 py-2 rounded-lg hover:bg-surface-muted text-left transition-colors"
+                    >
+                      <div className="h-8 w-8 rounded-lg bg-spark/10 text-spark flex items-center justify-center flex-shrink-0">
+                        <FileText size={16} />
+                      </div>
+                      <div className="min-w-0">
+                        <p className="text-xs font-semibold text-ink">Attach Document</p>
+                        <p className="text-[10px] text-ink-muted">PDF, DOCX, TXT, MD, CSV</p>
+                      </div>
+                    </button>
+                  </div>
+                )}
+              </div>
+
               <textarea
                 value={inputQuestion}
                 onChange={(e) => setInputQuestion(e.target.value)}
+                onPaste={handleTextareaPaste}
                 onKeyDown={(e) => {
                   if (e.key === 'Enter' && !e.shiftKey) {
                     e.preventDefault();
@@ -723,8 +1021,12 @@ export const ChatView: React.FC = () => {
                   }
                 }}
                 rows={1}
-                placeholder="Ask a study question by typing or using the Voice Mic..."
-                className="w-full py-3 pl-4 pr-28 bg-transparent text-sm text-ink placeholder:text-ink-muted/70 focus:outline-none resize-none font-sans"
+                placeholder={
+                  readyAttachments.length > 0
+                    ? 'Ask a question about your attached file(s)...'
+                    : 'Ask a study question, attach a file/image, or paste a screenshot...'
+                }
+                className="w-full py-3 pl-12 pr-28 bg-transparent text-sm text-ink placeholder:text-ink-muted/70 focus:outline-none resize-none font-sans"
               />
 
               <div className="absolute right-2 flex items-center gap-1.5">
@@ -763,7 +1065,7 @@ export const ChatView: React.FC = () => {
                 ) : (
                   <button
                     onClick={() => handleSend()}
-                    disabled={!inputQuestion.trim()}
+                    disabled={(!inputQuestion.trim() && readyAttachments.length === 0) || hasUploadingAttachments}
                     className="p-2 rounded-lg bg-focus hover:bg-focus-hover disabled:opacity-40 disabled:hover:bg-focus text-white transition-colors"
                     title="Send message"
                   >
@@ -773,8 +1075,8 @@ export const ChatView: React.FC = () => {
               </div>
             </div>
             <div className="flex items-center justify-between text-[11px] text-ink-muted mt-2 px-1">
-              <span>Press <kbd className="font-mono bg-surface border px-1 rounded">Enter</kbd> to send · Click <kbd className="font-mono bg-surface border px-1 rounded">Mic</kbd> to ask by voice</span>
-              <span>Grounded on course documents</span>
+              <span>Press <kbd className="font-mono bg-surface border px-1 rounded">Enter</kbd> to send · <kbd className="font-mono bg-surface border px-1 rounded">Ctrl+V</kbd> paste screenshot · Drag &amp; drop files</span>
+              <span>Grounded on course &amp; attached files</span>
             </div>
           </div>
         </div>
@@ -813,6 +1115,8 @@ export const ChatView: React.FC = () => {
           </div>
         </div>
       )}
+      {/* 5. Full-size Image Lightbox Preview */}
+      <ImageLightboxModal image={lightboxImage} onClose={() => setLightboxImage(null)} />
     </div>
   );
 };
