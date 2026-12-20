@@ -23,6 +23,19 @@
   --color-weak: #D64561;
   --color-good: #3FA66B;
 
+  /* RGB channels so Tailwind v3 opacity modifiers (/10, /45, /70, /80) compile cleanly */
+  --rgb-ink: 20 33 61;
+  --rgb-ink-muted: 75 88 117;
+  --rgb-canvas: 244 246 250;
+  --rgb-surface: 255 255 255;
+  --rgb-surface-muted: 234 239 246;
+  --rgb-border: 220 227 238;
+  --rgb-focus: 15 139 141;
+  --rgb-focus-hover: 13 117 119;
+  --rgb-spark: 242 169 59;
+  --rgb-weak: 214 69 97;
+  --rgb-good: 63 166 107;
+
   /* Hybrid Bento + Glass + Linear tokens */
   --glass-bg: rgba(255, 255, 255, 0.78);
   --glass-bg-strong: rgba(255, 255, 255, 0.9);
@@ -46,6 +59,19 @@
   --color-weak: #F43F5E;
   --color-good: #22C55E;
 
+  /* RGB channels for Tailwind v3 alpha utilities in dark mode */
+  --rgb-ink: 241 245 249;
+  --rgb-ink-muted: 148 163 184;
+  --rgb-canvas: 7 11 20;
+  --rgb-surface: 13 20 36;
+  --rgb-surface-muted: 20 30 51;
+  --rgb-border: 42 54 84;
+  --rgb-focus: 20 184 166;
+  --rgb-focus-hover: 45 212 191;
+  --rgb-spark: 251 191 36;
+  --rgb-weak: 244 63 94;
+  --rgb-good: 34 197 94;
+
   /* Subtle frosted obsidian glass + ambient accents */
   --glass-bg: rgba(13, 20, 36, 0.72);
   --glass-bg-strong: rgba(13, 20, 36, 0.88);
@@ -54,6 +80,20 @@
   --ambient-violet: rgba(99, 102, 241, 0.12);
   --card-shadow: 0 1px 0 rgba(255, 255, 255, 0.04) inset, 0 12px 32px -18px rgba(0, 0, 0, 0.7);
   --card-shadow-hover: 0 1px 0 rgba(255, 255, 255, 0.08) inset, 0 20px 44px -18px rgba(20, 184, 166, 0.22);
+}
+
+@layer base {
+  input,
+  select,
+  textarea {
+    color-scheme: light;
+  }
+
+  .dark input,
+  .dark select,
+  .dark textarea {
+    color-scheme: dark;
+  }
 }
 
 @layer components {
@@ -113,4 +153,64 @@
 }
 ::-webkit-scrollbar-thumb:hover {
   background: var(--color-ink-muted);
+}
+
+/* Syntax highlighting tokens (theme-aware, WCAG legible in light and dark modes) */
+.hljs-comment,
+.hljs-quote {
+  color: #64748b;
+  font-style: italic;
+}
+.hljs-keyword,
+.hljs-selector-tag,
+.hljs-subst {
+  color: #0d7577;
+  font-weight: 500;
+}
+.dark .hljs-keyword,
+.dark .hljs-selector-tag,
+.dark .hljs-subst {
+  color: #2dd4bf;
+}
+.hljs-string,
+.hljs-attr,
+.hljs-addition {
+  color: #15803d;
+}
+.dark .hljs-string,
+.dark .hljs-attr,
+.dark .hljs-addition {
+  color: #4ade80;
+}
+.hljs-number,
+.hljs-literal,
+.hljs-variable,
+.hljs-template-variable {
+  color: #b45309;
+}
+.dark .hljs-number,
+.dark .hljs-literal,
+.dark .hljs-variable,
+.dark .hljs-template-variable {
+  color: #fbbf24;
+}
+.hljs-title,
+.hljs-section,
+.hljs-name,
+.hljs-type,
+.hljs-built_in {
+  color: #4338ca;
+}
+.dark .hljs-title,
+.dark .hljs-section,
+.dark .hljs-name,
+.dark .hljs-type,
+.dark .hljs-built_in {
+  color: #818cf8;
+}
+.hljs-deletion {
+  color: #be123c;
+}
+.dark .hljs-deletion {
+  color: #fb7185;
 }

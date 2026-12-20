@@ -13,6 +13,7 @@ import {
 } from 'lucide-react';
 import { api } from '../../lib/api';
 import { Subject, SyllabusTopic } from '../../types';
+import { BentoCard, PageHeader, ProgressRing, StatusPill } from '../ui/Primitives';
 
 export const SyllabusView: React.FC = () => {
   const [subjects, setSubjects] = useState<Subject[]>([]);
@@ -149,230 +150,279 @@ export const SyllabusView: React.FC = () => {
     });
   }
 
+  const activeSubjectSummary = subjects.find((s) => s.id === selectedSubjectId);
+  const totalTopicsCount = subjectDetails?.topics?.length ?? activeSubjectSummary?.topics_count ?? 0;
+  const completedTopicsCount = subjectDetails?.topics
+    ? subjectDetails.topics.filter((t: any) => t.is_completed).length
+    : activeSubjectSummary?.completed_topics ?? 0;
+  const activeSubjectProgress =
+    totalTopicsCount > 0
+      ? Math.round((completedTopicsCount / totalTopicsCount) * 100)
+      : activeSubjectSummary?.progress_percentage ?? 0;
+
   return (
-    <div className="flex-1 overflow-y-auto bg-canvas p-6 md:p-8 space-y-8">
+    <div className="flex-1 overflow-y-auto bg-canvas p-5 md:p-8 space-y-6 md:space-y-8">
       {/* Header */}
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 border-b border-border pb-6">
-        <div>
-          <h1 className="font-heading font-bold text-2xl md:text-3xl text-ink tracking-tight">
-            Syllabus & Course Structure
-          </h1>
-          <p className="text-sm text-ink-muted mt-1">
-            Browse units, track mastery completion, and align AI tutoring with your curriculum.
-          </p>
-        </div>
-        <div className="flex items-center gap-2">
-          {subjects.length === 0 && (
+      <PageHeader
+        eyebrow="Curriculum & Mastery"
+        title="Syllabus & Course Structure"
+        description="Browse units, track mastery completion, and align AI tutoring with your curriculum."
+        action={
+          <>
+            {subjects.length === 0 && (
+              <button
+                onClick={handleSeedCourses}
+                disabled={seeding}
+                className="glass-surface border px-3.5 py-2 rounded-xl hover:border-focus/40 text-ink font-semibold text-xs shadow-sm transition-all flex items-center gap-1.5 disabled:opacity-50 focus:outline-none focus:ring-2 focus:ring-focus/15"
+              >
+                <RefreshCw size={14} className={seeding ? 'animate-spin text-focus' : ''} />
+                <span>{seeding ? 'Loading...' : 'Load Starter Courses'}</span>
+              </button>
+            )}
             <button
-              onClick={handleSeedCourses}
-              disabled={seeding}
-              className="px-3.5 py-2 rounded-xl border border-border bg-surface hover:bg-surface-muted text-ink font-semibold text-xs shadow-sm transition-colors flex items-center gap-1.5 disabled:opacity-50"
+              onClick={() => setShowAddSubject(true)}
+              className="px-3.5 py-2 rounded-xl bg-focus text-white font-semibold text-xs hover:bg-focus-hover shadow-sm transition-all flex items-center gap-1.5 focus:outline-none focus:ring-2 focus:ring-focus/30"
             >
-              <RefreshCw size={14} className={seeding ? 'animate-spin' : ''} />
-              <span>{seeding ? 'Loading...' : 'Load Starter Courses'}</span>
+              <FolderPlus size={15} />
+              <span>Add Subject</span>
             </button>
-          )}
-          <button
-            onClick={() => setShowAddSubject(true)}
-            className="px-3.5 py-2 rounded-xl bg-focus text-white font-semibold text-xs hover:bg-focus-hover shadow-sm transition-colors flex items-center gap-1.5"
-          >
-            <FolderPlus size={15} />
-            <span>Add Subject</span>
-          </button>
-        </div>
-      </div>
+          </>
+        }
+      />
 
       {errorMsg && (
-        <div className="p-3.5 rounded-xl bg-weak-rose/10 border border-weak-rose/30 text-weak-rose text-xs flex items-center justify-between gap-2">
+        <div className="px-4 py-3 rounded-2xl bg-weak/10 border border-weak/25 text-weak text-xs flex items-center justify-between gap-2">
           <span>{errorMsg}</span>
-          <button type="button" onClick={() => setErrorMsg(null)} className="font-semibold underline">
+          <button type="button" onClick={() => setErrorMsg(null)} className="font-semibold underline flex-shrink-0">
             Dismiss
           </button>
         </div>
       )}
 
-      <div className="grid grid-cols-1 lg:grid-cols-4 gap-8">
+      <div className="grid grid-cols-1 lg:grid-cols-4 gap-6">
         {/* Left: Subjects List */}
-        <div className="lg:col-span-1 space-y-3">
-          <span className="text-xs font-semibold text-ink-muted uppercase tracking-wider block px-1">
-            Registered Subjects ({subjects.length})
-          </span>
+        <div className="lg:col-span-1 space-y-3 min-w-0">
+          <div className="flex items-center justify-between px-1">
+            <span className="text-[11px] font-mono font-medium text-ink-muted uppercase tracking-[0.12em]">
+              Registered Subjects
+            </span>
+            <StatusPill tone="muted" className="font-mono text-[10px] py-0.5 px-2">
+              {subjects.length}
+            </StatusPill>
+          </div>
 
-          {subjects.map((s) => {
-            const isSelected = s.id === selectedSubjectId;
-            return (
-              <button
-                key={s.id}
-                onClick={() => setSelectedSubjectId(s.id)}
-                className={`w-full text-left p-4 rounded-xl border transition-all ${
-                  isSelected
-                    ? 'border-focus bg-surface shadow-sm ring-1 ring-focus/30'
-                    : 'border-border bg-surface/60 hover:bg-surface text-ink'
-                }`}
-              >
-                <div className="flex items-center justify-between">
-                  <span className="font-heading font-bold text-xs text-ink">{s.code}</span>
-                  <span className="text-[11px] font-mono font-medium text-focus">
-                    {s.progress_percentage ?? 0}%
-                  </span>
-                </div>
-                <div className="text-xs font-medium text-ink mt-1 truncate">{s.name}</div>
-                <div className="text-[11px] text-ink-muted mt-2 flex items-center justify-between">
-                  <span>{s.topics_count ?? 0} topics</span>
-                  <span>{s.completed_topics ?? 0} completed</span>
-                </div>
-                {/* Progress bar */}
-                <div className="w-full h-1.5 rounded-full bg-border mt-2 overflow-hidden">
-                  <div
-                    className="h-full bg-focus transition-all duration-300"
-                    style={{ width: `${s.progress_percentage ?? 0}%` }}
-                  />
-                </div>
-              </button>
-            );
-          })}
+          <div className="space-y-2.5">
+            {subjects.map((s) => {
+              const isSelected = s.id === selectedSubjectId;
+              return (
+                <button
+                  key={s.id}
+                  onClick={() => setSelectedSubjectId(s.id)}
+                  className={`bento-card w-full text-left p-4 rounded-2xl transition-all focus:outline-none focus:ring-2 focus:ring-focus/20 ${
+                    isSelected
+                      ? 'border-focus/60 ring-1 ring-focus/30 bg-surface/95 dark:bg-surface/85'
+                      : 'hover:border-focus/30'
+                  }`}
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="font-heading font-bold text-xs text-ink truncate">{s.code}</span>
+                    <StatusPill tone={isSelected ? 'focus' : 'muted'} className="font-mono text-[10px] py-0.5 px-2">
+                      {s.progress_percentage ?? 0}%
+                    </StatusPill>
+                  </div>
+                  <div className="text-xs font-medium text-ink mt-1.5 truncate">{s.name}</div>
+                  <div className="text-[11px] text-ink-muted mt-2 flex items-center justify-between gap-2">
+                    <span>{s.topics_count ?? 0} topics</span>
+                    <span>{s.completed_topics ?? 0} done</span>
+                  </div>
+                  {/* Progress bar */}
+                  <div className="w-full h-1.5 rounded-full bg-surface-muted border border-border/50 mt-2 overflow-hidden">
+                    <div
+                      className="h-full bg-focus rounded-full transition-all duration-300"
+                      style={{ width: `${s.progress_percentage ?? 0}%` }}
+                    />
+                  </div>
+                </button>
+              );
+            })}
+          </div>
         </div>
 
         {/* Right: Subject Detail & Topics Tree */}
-        <div className="lg:col-span-3 space-y-6">
+        <div className="lg:col-span-3 space-y-6 min-w-0">
           {subjectDetails ? (
-            <div className="bg-surface border border-border rounded-2xl p-6 shadow-sm space-y-6">
-              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 border-b border-border pb-4">
-                <div>
-                  <div className="flex items-center gap-2">
-                    <span className="px-2.5 py-0.5 rounded-md bg-focus/10 text-focus font-mono font-bold text-xs">
-                      {subjectDetails.code}
-                    </span>
-                    <h2 className="font-heading font-bold text-lg text-ink">{subjectDetails.name}</h2>
-                  </div>
-                  {subjectDetails.description && (
-                    <p className="text-xs text-ink-muted mt-1 max-w-xl">{subjectDetails.description}</p>
-                  )}
-                </div>
+            <BentoCard variant="hero" interactive={false} className="p-5 md:p-7">
+              <div
+                aria-hidden="true"
+                className="pointer-events-none absolute -top-24 -right-16 h-64 w-64 rounded-full blur-3xl"
+                style={{ background: 'radial-gradient(circle, var(--ambient-cyan) 0%, transparent 70%)' }}
+              />
+              <div
+                aria-hidden="true"
+                className="pointer-events-none absolute -bottom-24 -left-16 h-60 w-60 rounded-full blur-3xl"
+                style={{ background: 'radial-gradient(circle, var(--ambient-violet) 0%, transparent 70%)' }}
+              />
 
-                <button
-                  onClick={() => setShowAddTopic(true)}
-                  className="px-3 py-1.5 rounded-lg border border-border bg-surface-muted hover:bg-border text-xs font-semibold text-ink flex items-center gap-1.5 transition-colors self-start sm:self-auto"
-                >
-                  <Plus size={14} />
-                  <span>Add Topic</span>
-                </button>
-              </div>
-
-              {loadingDetails ? (
-                <div className="py-12 text-center text-xs text-ink-muted">Loading topics...</div>
-              ) : Object.keys(topicsByUnit).length === 0 ? (
-                <div className="py-12 text-center text-xs text-ink-muted space-y-3">
-                  <Layers size={32} className="mx-auto text-ink-muted" />
-                  <p>No syllabus topics defined yet for this subject.</p>
-                  <button
-                    onClick={() => setShowAddTopic(true)}
-                    className="px-3.5 py-1.5 rounded-lg bg-focus text-white text-xs font-semibold hover:bg-focus-hover transition-colors inline-block"
-                  >
-                    Add First Topic
-                  </button>
-                </div>
-              ) : (
-                <div className="space-y-6">
-                  {Object.entries(topicsByUnit).map(([unit, topics]) => (
-                    <div key={unit} className="border border-border/80 rounded-xl overflow-hidden bg-canvas/40">
-                      <div className="bg-surface-muted/60 px-4 py-2.5 border-b border-border flex items-center justify-between">
-                        <span className="font-heading font-semibold text-xs text-ink">
-                          Unit {unit}
-                        </span>
-                        <span className="text-[11px] text-ink-muted font-mono">
-                          {topics.filter((t) => t.is_completed).length} / {topics.length} done
-                        </span>
-                      </div>
-
-                      <div className="divide-y divide-border/60">
-                        {topics.map((t) => (
-                          <div
-                            key={t.id}
-                            onClick={() => handleToggleTopic(t.id)}
-                            className="px-4 py-3 flex items-center justify-between hover:bg-surface/80 cursor-pointer transition-colors group"
-                          >
-                            <div className="flex items-center gap-3">
-                              {t.is_completed ? (
-                                <CheckCircle2 size={18} className="text-good-leaf flex-shrink-0" />
-                              ) : (
-                                <Circle size={18} className="text-ink-muted/50 group-hover:text-focus flex-shrink-0" />
-                              )}
-                              <span
-                                className={`text-xs font-medium ${
-                                  t.is_completed ? 'line-through text-ink-muted' : 'text-ink'
-                                }`}
-                              >
-                                {t.topic_name}
-                              </span>
-                            </div>
-
-                            <span className="text-[11px] text-ink-muted opacity-0 group-hover:opacity-100 transition-opacity">
-                              Click to toggle
-                            </span>
-                          </div>
-                        ))}
-                      </div>
+              <div className="relative z-10 space-y-6">
+                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 border-b border-border/80 pb-5">
+                  <div className="space-y-1.5 min-w-0">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <StatusPill tone="focus" className="font-mono font-semibold text-[11px]">
+                        {subjectDetails.code}
+                      </StatusPill>
+                      <h2 className="font-heading font-bold text-lg md:text-xl text-ink tracking-tight break-words">
+                        {subjectDetails.name}
+                      </h2>
                     </div>
-                  ))}
+                    {subjectDetails.description && (
+                      <p className="text-xs text-ink-muted max-w-2xl">{subjectDetails.description}</p>
+                    )}
+                  </div>
+
+                  <div className="flex items-center gap-3 self-start sm:self-auto flex-shrink-0">
+                    <ProgressRing percent={activeSubjectProgress} size={68} strokeWidth={6} label="Done" />
+                    <button
+                      onClick={() => setShowAddTopic(true)}
+                      className="glass-surface border px-3.5 py-2 rounded-xl hover:border-focus/40 text-xs font-semibold text-ink flex items-center gap-1.5 transition-all focus:outline-none focus:ring-2 focus:ring-focus/15"
+                    >
+                      <Plus size={14} />
+                      <span>Add Topic</span>
+                    </button>
+                  </div>
                 </div>
-              )}
-            </div>
+
+                {loadingDetails ? (
+                  <div className="py-12 text-center text-xs text-ink-muted">Loading topics...</div>
+                ) : Object.keys(topicsByUnit).length === 0 ? (
+                  <div className="py-12 text-center text-xs text-ink-muted space-y-3">
+                    <div className="h-12 w-12 rounded-2xl bg-surface-muted border border-border/80 flex items-center justify-center mx-auto">
+                      <Layers size={24} className="text-ink-muted" />
+                    </div>
+                    <p>No syllabus topics defined yet for this subject.</p>
+                    <button
+                      onClick={() => setShowAddTopic(true)}
+                      className="px-4 py-2 rounded-xl bg-focus text-white text-xs font-semibold hover:bg-focus-hover transition-all inline-block focus:outline-none focus:ring-2 focus:ring-focus/30"
+                    >
+                      Add First Topic
+                    </button>
+                  </div>
+                ) : (
+                  <div className="space-y-5">
+                    {Object.entries(topicsByUnit).map(([unit, topics]) => {
+                      const doneCount = topics.filter((t) => t.is_completed).length;
+                      const allDone = topics.length > 0 && doneCount === topics.length;
+                      return (
+                        <div
+                          key={unit}
+                          className="border border-border/80 rounded-2xl overflow-hidden bg-surface-muted/30 dark:bg-canvas/45"
+                        >
+                          <div className="glass-surface px-4 py-3 border-b border-border/80 flex items-center justify-between gap-2">
+                            <span className="font-heading font-semibold text-xs text-ink">
+                              Unit {unit}
+                            </span>
+                            <StatusPill tone={allDone ? 'good' : 'muted'} dot className="font-mono text-[10px] py-0.5">
+                              {doneCount} / {topics.length} done
+                            </StatusPill>
+                          </div>
+
+                          <div className="divide-y divide-border/50">
+                            {topics.map((t) => (
+                              <div
+                                key={t.id}
+                                onClick={() => handleToggleTopic(t.id)}
+                                className="px-4 py-3 flex items-center justify-between gap-3 hover:bg-surface/75 dark:hover:bg-surface/40 cursor-pointer transition-colors group"
+                              >
+                                <div className="flex items-center gap-3 min-w-0">
+                                  {t.is_completed ? (
+                                    <CheckCircle2 size={18} className="text-good flex-shrink-0" />
+                                  ) : (
+                                    <Circle size={18} className="text-ink-muted/50 group-hover:text-focus flex-shrink-0 transition-colors" />
+                                  )}
+                                  <span
+                                    className={`text-xs font-medium break-words ${
+                                      t.is_completed ? 'line-through text-ink-muted' : 'text-ink'
+                                    }`}
+                                  >
+                                    {t.topic_name}
+                                  </span>
+                                </div>
+
+                                <span className="text-[11px] font-mono text-ink-muted opacity-0 group-hover:opacity-100 transition-opacity hidden sm:inline whitespace-nowrap">
+                                  Click to toggle
+                                </span>
+                              </div>
+                            ))}
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
+            </BentoCard>
           ) : (
-            <div className="bg-surface border border-border rounded-2xl p-12 text-center text-xs text-ink-muted">
-              Select a subject from the left panel to inspect its topics and units.
-            </div>
+            <BentoCard interactive={false} className="p-12 text-center text-xs text-ink-muted space-y-2">
+              <div className="h-11 w-11 rounded-2xl bg-surface-muted border border-border/80 flex items-center justify-center mx-auto">
+                <BookOpen size={20} className="text-ink-muted" />
+              </div>
+              <p>Select a subject from the left panel to inspect its topics and units.</p>
+            </BentoCard>
           )}
         </div>
       </div>
 
       {/* Add Subject Modal */}
       {showAddSubject && (
-        <div className="fixed inset-0 z-50 bg-ink/40 backdrop-blur-xs flex items-center justify-center p-4">
-          <div className="bg-surface border border-border rounded-2xl p-6 shadow-xl max-w-md w-full space-y-4">
-            <h3 className="font-heading font-bold text-base text-ink">Register New Subject</h3>
-            <form onSubmit={handleCreateSubject} className="space-y-3 text-xs">
+        <div className="fixed inset-0 z-50 bg-slate-950/45 dark:bg-black/65 backdrop-blur-sm flex items-center justify-center p-4">
+          <div className="glass-surface-strong border rounded-3xl p-6 shadow-2xl max-w-md w-full space-y-5">
+            <div className="space-y-0.5">
+              <p className="text-[10px] font-mono uppercase tracking-[0.14em] text-focus font-medium">
+                New Course
+              </p>
+              <h3 className="font-heading font-bold text-lg text-ink">Register New Subject</h3>
+            </div>
+            <form onSubmit={handleCreateSubject} className="space-y-3.5 text-xs">
               <div>
-                <label className="block font-medium text-ink mb-1">Subject Name *</label>
+                <label className="block font-medium text-ink mb-1.5">Subject Name *</label>
                 <input
                   type="text"
                   required
                   placeholder="e.g. Distributed Operating Systems"
                   value={newSubjName}
                   onChange={(e) => setNewSubjName(e.target.value)}
-                  className="w-full px-3 py-2 rounded-lg border border-border bg-canvas text-ink focus:outline-none focus:border-focus"
+                  className="w-full px-3 py-2 rounded-xl border border-border bg-surface/85 dark:bg-canvas/75 text-ink placeholder:text-ink-muted focus:outline-none focus:border-focus focus:ring-2 focus:ring-focus/15 transition-all"
                 />
               </div>
               <div className="grid grid-cols-2 gap-3">
                 <div>
-                  <label className="block font-medium text-ink mb-1">Code *</label>
+                  <label className="block font-medium text-ink mb-1.5">Code *</label>
                   <input
                     type="text"
                     required
                     placeholder="e.g. CS601"
                     value={newSubjCode}
                     onChange={(e) => setNewSubjCode(e.target.value)}
-                    className="w-full px-3 py-2 rounded-lg border border-border bg-canvas text-ink focus:outline-none focus:border-focus"
+                    className="w-full px-3 py-2 rounded-xl border border-border bg-surface/85 dark:bg-canvas/75 text-ink placeholder:text-ink-muted focus:outline-none focus:border-focus focus:ring-2 focus:ring-focus/15 transition-all"
                   />
                 </div>
                 <div>
-                  <label className="block font-medium text-ink mb-1">Semester</label>
+                  <label className="block font-medium text-ink mb-1.5">Semester</label>
                   <input
                     type="text"
                     value={newSubjSemester}
                     onChange={(e) => setNewSubjSemester(e.target.value)}
-                    className="w-full px-3 py-2 rounded-lg border border-border bg-canvas text-ink focus:outline-none focus:border-focus"
+                    className="w-full px-3 py-2 rounded-xl border border-border bg-surface/85 dark:bg-canvas/75 text-ink focus:outline-none focus:border-focus focus:ring-2 focus:ring-focus/15 transition-all"
                   />
                 </div>
               </div>
               <div>
-                <label className="block font-medium text-ink mb-1">Description (Optional)</label>
+                <label className="block font-medium text-ink mb-1.5">Description (Optional)</label>
                 <textarea
                   rows={2}
                   placeholder="Course overview or prerequisites..."
                   value={newSubjDesc}
                   onChange={(e) => setNewSubjDesc(e.target.value)}
-                  className="w-full px-3 py-2 rounded-lg border border-border bg-canvas text-ink focus:outline-none focus:border-focus"
+                  className="w-full px-3 py-2 rounded-xl border border-border bg-surface/85 dark:bg-canvas/75 text-ink placeholder:text-ink-muted focus:outline-none focus:border-focus focus:ring-2 focus:ring-focus/15 transition-all"
                 />
               </div>
 
@@ -380,13 +430,13 @@ export const SyllabusView: React.FC = () => {
                 <button
                   type="button"
                   onClick={() => setShowAddSubject(false)}
-                  className="px-3 py-1.5 rounded-lg border border-border text-ink hover:bg-surface-muted"
+                  className="px-3.5 py-2 rounded-xl border border-border text-ink hover:bg-surface-muted transition-all focus:outline-none focus:ring-2 focus:ring-focus/15"
                 >
                   Cancel
                 </button>
                 <button
                   type="submit"
-                  className="px-4 py-1.5 rounded-lg bg-focus text-white font-semibold hover:bg-focus-hover"
+                  className="px-4 py-2 rounded-xl bg-focus text-white font-semibold hover:bg-focus-hover transition-all focus:outline-none focus:ring-2 focus:ring-focus/30"
                 >
                   Create
                 </button>
@@ -398,12 +448,17 @@ export const SyllabusView: React.FC = () => {
 
       {/* Add Topic Modal */}
       {showAddTopic && (
-        <div className="fixed inset-0 z-50 bg-ink/40 backdrop-blur-xs flex items-center justify-center p-4">
-          <div className="bg-surface border border-border rounded-2xl p-6 shadow-xl max-w-md w-full space-y-4">
-            <h3 className="font-heading font-bold text-base text-ink">Add Syllabus Topic</h3>
-            <form onSubmit={handleCreateTopic} className="space-y-3 text-xs">
+        <div className="fixed inset-0 z-50 bg-slate-950/45 dark:bg-black/65 backdrop-blur-sm flex items-center justify-center p-4">
+          <div className="glass-surface-strong border rounded-3xl p-6 shadow-2xl max-w-md w-full space-y-5">
+            <div className="space-y-0.5">
+              <p className="text-[10px] font-mono uppercase tracking-[0.14em] text-focus font-medium">
+                New Unit Entry
+              </p>
+              <h3 className="font-heading font-bold text-lg text-ink">Add Syllabus Topic</h3>
+            </div>
+            <form onSubmit={handleCreateTopic} className="space-y-3.5 text-xs">
               <div>
-                <label className="block font-medium text-ink mb-1">Unit Number</label>
+                <label className="block font-medium text-ink mb-1.5">Unit Number</label>
                 <input
                   type="number"
                   min="1"
@@ -411,18 +466,18 @@ export const SyllabusView: React.FC = () => {
                   required
                   value={newTopicUnit}
                   onChange={(e) => setNewTopicUnit(Number(e.target.value))}
-                  className="w-full px-3 py-2 rounded-lg border border-border bg-canvas text-ink focus:outline-none focus:border-focus"
+                  className="w-full px-3 py-2 rounded-xl border border-border bg-surface/85 dark:bg-canvas/75 text-ink focus:outline-none focus:border-focus focus:ring-2 focus:ring-focus/15 transition-all"
                 />
               </div>
               <div>
-                <label className="block font-medium text-ink mb-1">Topic Name *</label>
+                <label className="block font-medium text-ink mb-1.5">Topic Name *</label>
                 <input
                   type="text"
                   required
                   placeholder="e.g. Paxos Consensus Algorithm"
                   value={newTopicName}
                   onChange={(e) => setNewTopicName(e.target.value)}
-                  className="w-full px-3 py-2 rounded-lg border border-border bg-canvas text-ink focus:outline-none focus:border-focus"
+                  className="w-full px-3 py-2 rounded-xl border border-border bg-surface/85 dark:bg-canvas/75 text-ink placeholder:text-ink-muted focus:outline-none focus:border-focus focus:ring-2 focus:ring-focus/15 transition-all"
                 />
               </div>
 
@@ -430,13 +485,13 @@ export const SyllabusView: React.FC = () => {
                 <button
                   type="button"
                   onClick={() => setShowAddTopic(false)}
-                  className="px-3 py-1.5 rounded-lg border border-border text-ink hover:bg-surface-muted"
+                  className="px-3.5 py-2 rounded-xl border border-border text-ink hover:bg-surface-muted transition-all focus:outline-none focus:ring-2 focus:ring-focus/15"
                 >
                   Cancel
                 </button>
                 <button
                   type="submit"
-                  className="px-4 py-1.5 rounded-lg bg-focus text-white font-semibold hover:bg-focus-hover"
+                  className="px-4 py-2 rounded-xl bg-focus text-white font-semibold hover:bg-focus-hover transition-all focus:outline-none focus:ring-2 focus:ring-focus/30"
                 >
                   Add Topic
                 </button>

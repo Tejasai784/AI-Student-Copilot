@@ -235,7 +235,7 @@ def test_seed_default_subjects_idempotent(isolated_client):
 
 
 def test_quiz_true_false_options_list_eval_and_analytics_scaling(isolated_client, monkeypatch):
-    client, _ = isolated_client
+    client, SessionLocal = isolated_client
 
     # Seed subjects and pick first subject
     seed_resp = client.post("/api/v1/subjects/seed-defaults")
@@ -356,8 +356,29 @@ def test_quiz_true_false_options_list_eval_and_analytics_scaling(isolated_client
     assert rep["subject_name"]
     assert 0.0 <= rep["overall_readiness_score"] <= 100.0
 
-    # Check System Diagnostics includes live DB & Vector Store engines
-    diag_resp = client.get("/api/v1/diagnostics/system")
+    # Check System Diagnostics includes live DB & Vector Store engines (admin-only)
+    from database.models import User
+    from backend.security import create_access_token, hash_password
+
+    assert client.get("/api/v1/diagnostics/system").status_code == 401
+    seed_db = SessionLocal()
+    try:
+        seed_db.add(
+            User(
+                username="p8_diag_admin",
+                email="p8_diag_admin@example.com",
+                hashed_password=hash_password("AdminPass123!"),
+                full_name="Phase8 Admin",
+                role="admin",
+                is_active=True,
+            )
+        )
+        seed_db.commit()
+    finally:
+        seed_db.close()
+
+    admin_headers = {"Authorization": f"Bearer {create_access_token({'sub': 'p8_diag_admin'})}"}
+    diag_resp = client.get("/api/v1/diagnostics/system", headers=admin_headers)
     assert diag_resp.status_code == 200
     diag = diag_resp.json()["data"]
     assert "database_engine" in diag
@@ -640,7 +661,9 @@ def test_multi_student_registration_isolation_and_db_persistence(isolated_client
 
 
 def test_openai_auth_error_trips_circuit_and_configure_clear(isolated_client, monkeypatch):
-    client, _ = isolated_client
+    client, SessionLocal = isolated_client
+    from database.models import User
+    from backend.security import create_access_token, hash_password
     from models.ai_provider import AIProviderManager, OpenAIProvider
     import backend.routers.providers as prov_router
 
@@ -662,10 +685,33 @@ def test_openai_auth_error_trips_circuit_and_configure_clear(isolated_client, mo
     assert mgr.openai_circuit.state == "OPEN"
     mgr.openai_circuit.reset()
 
-    # Configure endpoint should accept clearing/updating keys without touching live disk .env in tests
+    # Configure endpoint must require admin auth and accept clearing/updating keys without touching disk .env
     captured = {}
     monkeypatch.setattr(prov_router, "update_env_file", lambda d: captured.update(d))
-    cfg_resp = client.post("/api/v1/providers/configure", json={"openai_api_key": ""})
+    assert client.post("/api/v1/providers/configure", json={"openai_api_key": ""}).status_code == 401
+
+    seed_db = SessionLocal()
+    try:
+        seed_db.add(
+            User(
+                username="p8_cfg_admin",
+                email="p8_cfg_admin@example.com",
+                hashed_password=hash_password("AdminPass123!"),
+                full_name="Config Admin",
+                role="admin",
+                is_active=True,
+            )
+        )
+        seed_db.commit()
+    finally:
+        seed_db.close()
+
+    admin_headers = {"Authorization": f"Bearer {create_access_token({'sub': 'p8_cfg_admin'})}"}
+    cfg_resp = client.post(
+        "/api/v1/providers/configure",
+        json={"openai_api_key": ""},
+        headers=admin_headers,
+    )
     assert cfg_resp.status_code == 200
     assert captured.get("OPENAI_API_KEY") == ""
 

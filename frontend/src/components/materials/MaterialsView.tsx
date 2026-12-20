@@ -15,6 +15,7 @@ import {
 } from 'lucide-react';
 import { api } from '../../lib/api';
 import { DocumentItem, DocumentChunkItem, Subject } from '../../types';
+import { AnimatedNumber, BentoCard, PageHeader, StatusPill } from '../ui/Primitives';
 
 export const MaterialsView: React.FC = () => {
   const [documents, setDocuments] = useState<DocumentItem[]>([]);
@@ -170,246 +171,260 @@ export const MaterialsView: React.FC = () => {
     switch (status) {
       case 'READY':
         return (
-          <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-xs font-semibold bg-good-leaf/10 text-good-leaf">
-            <CheckCircle size={12} />
+          <StatusPill tone="good">
+            <CheckCircle size={11} />
             <span>Ready / Indexed</span>
-          </span>
+          </StatusPill>
         );
       case 'PROCESSING':
       case 'INDEXING':
       case 'UPLOADING':
         return (
-          <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-xs font-semibold bg-spark-amber/10 text-spark-amber">
-            <RefreshCw size={12} className="animate-spin" />
+          <StatusPill tone="spark">
+            <RefreshCw size={11} className="animate-spin" />
             <span>{status}</span>
-          </span>
+          </StatusPill>
         );
       case 'FAILED':
         return (
-          <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-xs font-semibold bg-weak-rose/10 text-weak-rose">
-            <AlertCircle size={12} />
+          <StatusPill tone="weak">
+            <AlertCircle size={11} />
             <span>Failed</span>
-          </span>
+          </StatusPill>
         );
       default:
         return (
-          <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-xs font-semibold bg-surface-muted text-ink-muted">
-            <Clock size={12} />
+          <StatusPill tone="muted">
+            <Clock size={11} />
             <span>{status}</span>
-          </span>
+          </StatusPill>
         );
     }
   };
 
   return (
-    <div className="flex-1 overflow-y-auto bg-canvas p-6 md:p-8 space-y-8">
+    <div className="flex-1 overflow-y-auto bg-canvas p-5 md:p-8 space-y-6 md:space-y-8">
       {/* Header */}
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 border-b border-border pb-6">
-        <div>
-          <h1 className="font-heading font-bold text-2xl md:text-3xl text-ink tracking-tight">
-            Course Materials & Library
-          </h1>
-          <p className="text-sm text-ink-muted mt-1">
-            Upload syllabi, notes, textbooks, and past papers. Automatically chunked and indexed into the RAG vector store.
-          </p>
-        </div>
-        <button
-          onClick={loadData}
-          className="self-start sm:self-auto p-2 rounded-lg border border-border bg-surface hover:bg-surface-muted text-ink transition-colors flex items-center gap-2 text-xs font-semibold"
-        >
-          <RefreshCw size={14} className={loading ? 'animate-spin' : ''} />
-          <span>Refresh</span>
-        </button>
-      </div>
+      <PageHeader
+        eyebrow="Library & Indexing"
+        title="Course Materials & Library"
+        description="Upload syllabi, notes, textbooks, and past papers. Automatically chunked and indexed into the RAG vector store."
+        action={
+          <button
+            onClick={loadData}
+            className="glass-surface border px-3.5 py-2 rounded-xl hover:border-focus/40 text-ink transition-all flex items-center gap-2 text-xs font-semibold shadow-sm focus:outline-none focus:ring-2 focus:ring-focus/15"
+          >
+            <RefreshCw size={14} className={loading ? 'animate-spin text-focus' : ''} />
+            <span>Refresh</span>
+          </button>
+        }
+      />
 
-      <div className="grid grid-cols-1 lg:grid-cols-3 gap-8">
-        {/* Upload Form Card */}
-        <div className="lg:col-span-1 bg-surface border border-border rounded-2xl p-6 shadow-sm space-y-5 h-fit">
-          <div className="flex items-center gap-3">
-            <div className="h-10 w-10 rounded-xl bg-focus/10 text-focus flex items-center justify-center">
-              <UploadCloud size={20} />
+      <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
+        {/* Upload Form Hero Card */}
+        <BentoCard variant="hero" interactive={false} className="lg:col-span-4 p-5 md:p-6 h-fit">
+          <div
+            aria-hidden="true"
+            className="pointer-events-none absolute -top-24 -left-20 h-56 w-56 rounded-full blur-3xl"
+            style={{ background: 'radial-gradient(circle, var(--ambient-cyan) 0%, transparent 70%)' }}
+          />
+          <div
+            aria-hidden="true"
+            className="pointer-events-none absolute -bottom-24 -right-16 h-56 w-56 rounded-full blur-3xl"
+            style={{ background: 'radial-gradient(circle, var(--ambient-violet) 0%, transparent 70%)' }}
+          />
+
+          <div className="relative z-10 space-y-5">
+            <div className="flex items-center gap-3">
+              <div className="h-10 w-10 rounded-xl bg-focus/10 border border-focus/20 text-focus flex items-center justify-center flex-shrink-0">
+                <UploadCloud size={19} />
+              </div>
+              <div className="min-w-0">
+                <h2 className="font-heading font-bold text-base text-ink leading-tight">Upload Academic Material</h2>
+                <p className="text-[11px] text-ink-muted mt-0.5">Upload files (PDF, DOCX, TXT, MD) or paste notes directly</p>
+              </div>
             </div>
-            <div>
-              <h2 className="font-heading font-bold text-base text-ink">Upload Academic Material</h2>
-              <p className="text-xs text-ink-muted">Upload files (PDF, DOCX, TXT, MD) or paste notes directly</p>
-            </div>
-          </div>
 
-          {/* Mode Tabs */}
-          <div className="grid grid-cols-2 gap-1 p-1 rounded-xl bg-canvas border border-border text-xs">
-            <button
-              type="button"
-              onClick={() => setUploadMode('file')}
-              className={`py-1.5 rounded-lg font-semibold transition-colors ${
-                uploadMode === 'file' ? 'bg-focus text-white' : 'text-ink-muted hover:text-ink'
-              }`}
-            >
-              Upload File
-            </button>
-            <button
-              type="button"
-              onClick={() => setUploadMode('text')}
-              className={`py-1.5 rounded-lg font-semibold transition-colors ${
-                uploadMode === 'text' ? 'bg-focus text-white' : 'text-ink-muted hover:text-ink'
-              }`}
-            >
-              Paste Study Notes
-            </button>
-          </div>
-
-          {subjects.length === 0 && (
-            <div className="p-3 rounded-xl bg-focus/5 border border-focus/20 text-xs space-y-2">
-              <p className="text-ink-muted">
-                No subjects created yet. Uploads will auto-create <strong>General Studies</strong>, or load starter courses:
-              </p>
+            {/* Mode Tabs */}
+            <div className="glass-surface border grid grid-cols-2 gap-1 p-1 rounded-xl text-xs">
               <button
                 type="button"
-                onClick={handleSeedCourses}
-                disabled={seedingSubjects}
-                className="w-full py-1.5 px-3 rounded-lg bg-focus text-white font-semibold hover:bg-focus-hover disabled:opacity-50 transition-colors"
+                onClick={() => setUploadMode('file')}
+                className={`py-1.5 rounded-lg font-semibold transition-all focus:outline-none focus:ring-2 focus:ring-focus/20 ${
+                  uploadMode === 'file'
+                    ? 'bg-focus text-white shadow-sm'
+                    : 'text-ink-muted hover:text-ink hover:bg-surface-muted/60'
+                }`}
               >
-                {seedingSubjects ? 'Loading Starter Courses...' : 'Load Starter Courses (Python, DSA, DBMS)'}
+                Upload File
+              </button>
+              <button
+                type="button"
+                onClick={() => setUploadMode('text')}
+                className={`py-1.5 rounded-lg font-semibold transition-all focus:outline-none focus:ring-2 focus:ring-focus/20 ${
+                  uploadMode === 'text'
+                    ? 'bg-focus text-white shadow-sm'
+                    : 'text-ink-muted hover:text-ink hover:bg-surface-muted/60'
+                }`}
+              >
+                Paste Study Notes
               </button>
             </div>
-          )}
 
-          {uploadError && (
-            <div className="p-3 rounded-lg bg-weak-rose/10 border border-weak-rose/20 text-weak-rose text-xs flex items-start gap-2">
-              <AlertCircle size={16} className="flex-shrink-0 mt-0.5" />
-              <span>{uploadError}</span>
-            </div>
-          )}
-
-          {uploadSuccess && (
-            <div className="p-3 rounded-lg bg-good-leaf/10 border border-good-leaf/20 text-good-leaf text-xs flex items-start gap-2">
-              <CheckCircle size={16} className="flex-shrink-0 mt-0.5" />
-              <span>{uploadSuccess}</span>
-            </div>
-          )}
-
-          <form onSubmit={handleFileUpload} className="space-y-4 text-xs">
-            {uploadMode === 'file' ? (
-              <div>
-                <label className="block font-medium text-ink mb-1.5">File Document *</label>
-                <input
-                  ref={fileInputRef}
-                  type="file"
-                  accept=".pdf,.docx,.txt,.md,.csv,.json"
-                  className="w-full text-xs text-ink file:mr-3 file:py-2 file:px-3 file:rounded-lg file:border-0 file:text-xs file:font-semibold file:bg-surface-muted file:text-ink hover:file:bg-border cursor-pointer border border-border rounded-lg p-1.5 bg-canvas"
-                />
+            {subjects.length === 0 && (
+              <div className="p-3.5 rounded-2xl bg-focus/5 border border-focus/20 text-xs space-y-2.5">
+                <p className="text-ink-muted">
+                  No subjects created yet. Uploads will auto-create <strong className="text-ink">General Studies</strong>, or load starter courses:
+                </p>
+                <button
+                  type="button"
+                  onClick={handleSeedCourses}
+                  disabled={seedingSubjects}
+                  className="w-full py-2 px-3 rounded-xl bg-focus text-white font-semibold hover:bg-focus-hover disabled:opacity-50 transition-all focus:outline-none focus:ring-2 focus:ring-focus/30"
+                >
+                  {seedingSubjects ? 'Loading Starter Courses...' : 'Load Starter Courses (Python, DSA, DBMS)'}
+                </button>
               </div>
-            ) : (
-              <>
-                <div>
-                  <label className="block font-medium text-ink mb-1.5">Note Title *</label>
-                  <input
-                    type="text"
-                    placeholder="e.g. Python Decorators & Generators"
-                    value={noteTitle}
-                    onChange={(e) => setNoteTitle(e.target.value)}
-                    className="w-full rounded-lg border border-border bg-canvas px-3 py-2 text-ink text-xs focus:outline-none focus:border-focus"
-                  />
-                </div>
-                <div>
-                  <label className="block font-medium text-ink mb-1.5">Study Content *</label>
-                  <textarea
-                    rows={5}
-                    placeholder="Paste lecture notes, definitions, or exam formulas here..."
-                    value={noteContent}
-                    onChange={(e) => setNoteContent(e.target.value)}
-                    className="w-full rounded-lg border border-border bg-canvas px-3 py-2 text-ink text-xs focus:outline-none focus:border-focus"
-                  />
-                </div>
-              </>
             )}
 
-            <div>
-              <label className="block font-medium text-ink mb-1.5">Subject</label>
-              <select
-                value={targetSubjectId}
-                onChange={(e) => setTargetSubjectId(e.target.value ? Number(e.target.value) : '')}
-                className="w-full rounded-lg border border-border bg-canvas px-3 py-2 text-ink text-xs focus:outline-none focus:border-focus"
-              >
-                <option value="">General Studies (Auto-assign)</option>
-                {subjects.map((s) => (
-                  <option key={s.id} value={s.id}>
-                    {s.name} ({s.code})
-                  </option>
-                ))}
-              </select>
-            </div>
+            {uploadError && (
+              <div className="p-3 rounded-xl bg-weak/10 border border-weak/25 text-weak text-xs flex items-start gap-2">
+                <AlertCircle size={15} className="flex-shrink-0 mt-0.5" />
+                <span>{uploadError}</span>
+              </div>
+            )}
 
-            <div className="grid grid-cols-2 gap-3">
+            {uploadSuccess && (
+              <div className="p-3 rounded-xl bg-good/10 border border-good/25 text-good text-xs flex items-start gap-2">
+                <CheckCircle size={15} className="flex-shrink-0 mt-0.5" />
+                <span>{uploadSuccess}</span>
+              </div>
+            )}
+
+            <form onSubmit={handleFileUpload} className="space-y-4 text-xs">
+              {uploadMode === 'file' ? (
+                <div>
+                  <label className="block font-medium text-ink mb-1.5">File Document *</label>
+                  <input
+                    ref={fileInputRef}
+                    type="file"
+                    accept=".pdf,.docx,.txt,.md,.csv,.json"
+                    className="w-full text-xs text-ink file:mr-3 file:py-2 file:px-3 file:rounded-lg file:border-0 file:text-xs file:font-semibold file:bg-surface-muted file:text-ink hover:file:bg-border cursor-pointer border border-border rounded-xl p-1.5 bg-surface/80 dark:bg-canvas/70 focus:outline-none focus:border-focus focus:ring-2 focus:ring-focus/15 transition-all"
+                  />
+                </div>
+              ) : (
+                <>
+                  <div>
+                    <label className="block font-medium text-ink mb-1.5">Note Title *</label>
+                    <input
+                      type="text"
+                      placeholder="e.g. Python Decorators & Generators"
+                      value={noteTitle}
+                      onChange={(e) => setNoteTitle(e.target.value)}
+                      className="w-full rounded-xl border border-border bg-surface/80 dark:bg-canvas/70 px-3 py-2 text-ink placeholder:text-ink-muted text-xs focus:outline-none focus:border-focus focus:ring-2 focus:ring-focus/15 transition-all"
+                    />
+                  </div>
+                  <div>
+                    <label className="block font-medium text-ink mb-1.5">Study Content *</label>
+                    <textarea
+                      rows={5}
+                      placeholder="Paste lecture notes, definitions, or exam formulas here..."
+                      value={noteContent}
+                      onChange={(e) => setNoteContent(e.target.value)}
+                      className="w-full rounded-xl border border-border bg-surface/80 dark:bg-canvas/70 px-3 py-2 text-ink placeholder:text-ink-muted text-xs focus:outline-none focus:border-focus focus:ring-2 focus:ring-focus/15 transition-all"
+                    />
+                  </div>
+                </>
+              )}
+
               <div>
-                <label className="block font-medium text-ink mb-1.5">Document Type</label>
+                <label className="block font-medium text-ink mb-1.5">Subject</label>
                 <select
-                  value={docType}
-                  onChange={(e) => setDocType(e.target.value)}
-                  className="w-full rounded-lg border border-border bg-canvas px-3 py-2 text-ink text-xs focus:outline-none focus:border-focus"
+                  value={targetSubjectId}
+                  onChange={(e) => setTargetSubjectId(e.target.value ? Number(e.target.value) : '')}
+                  className="w-full rounded-xl border border-border bg-surface/80 dark:bg-canvas/70 px-3 py-2 text-ink text-xs focus:outline-none focus:border-focus focus:ring-2 focus:ring-focus/15 transition-all"
                 >
-                  <option value="Lecture Notes">Lecture Notes</option>
-                  <option value="Syllabus">Syllabus</option>
-                  <option value="Textbook Chapter">Textbook Chapter</option>
-                  <option value="Past Exam">Past Exam</option>
-                  <option value="Reference">Reference</option>
+                  <option value="">General Studies (Auto-assign)</option>
+                  {subjects.map((s) => (
+                    <option key={s.id} value={s.id}>
+                      {s.name} ({s.code})
+                    </option>
+                  ))}
                 </select>
               </div>
 
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label className="block font-medium text-ink mb-1.5">Document Type</label>
+                  <select
+                    value={docType}
+                    onChange={(e) => setDocType(e.target.value)}
+                    className="w-full rounded-xl border border-border bg-surface/80 dark:bg-canvas/70 px-3 py-2 text-ink text-xs focus:outline-none focus:border-focus focus:ring-2 focus:ring-focus/15 transition-all"
+                  >
+                    <option value="Lecture Notes">Lecture Notes</option>
+                    <option value="Syllabus">Syllabus</option>
+                    <option value="Textbook Chapter">Textbook Chapter</option>
+                    <option value="Past Exam">Past Exam</option>
+                    <option value="Reference">Reference</option>
+                  </select>
+                </div>
+
+                <div>
+                  <label className="block font-medium text-ink mb-1.5">Unit (Optional)</label>
+                  <input
+                    type="number"
+                    min="1"
+                    max="20"
+                    placeholder="e.g. 1"
+                    value={unitNumber}
+                    onChange={(e) => setUnitNumber(e.target.value ? Number(e.target.value) : '')}
+                    className="w-full rounded-xl border border-border bg-surface/80 dark:bg-canvas/70 px-3 py-2 text-ink placeholder:text-ink-muted text-xs focus:outline-none focus:border-focus focus:ring-2 focus:ring-focus/15 transition-all"
+                  />
+                </div>
+              </div>
+
               <div>
-                <label className="block font-medium text-ink mb-1.5">Unit (Optional)</label>
+                <label className="block font-medium text-ink mb-1.5">Topic Focus (Optional)</label>
                 <input
-                  type="number"
-                  min="1"
-                  max="20"
-                  placeholder="e.g. 1"
-                  value={unitNumber}
-                  onChange={(e) => setUnitNumber(e.target.value ? Number(e.target.value) : '')}
-                  className="w-full rounded-lg border border-border bg-canvas px-3 py-2 text-ink text-xs focus:outline-none focus:border-focus"
+                  type="text"
+                  placeholder="e.g. Dynamic Programming, Normalization"
+                  value={topicName}
+                  onChange={(e) => setTopicName(e.target.value)}
+                  className="w-full rounded-xl border border-border bg-surface/80 dark:bg-canvas/70 px-3 py-2 text-ink placeholder:text-ink-muted text-xs focus:outline-none focus:border-focus focus:ring-2 focus:ring-focus/15 transition-all"
                 />
               </div>
-            </div>
 
-            <div>
-              <label className="block font-medium text-ink mb-1.5">Topic Focus (Optional)</label>
-              <input
-                type="text"
-                placeholder="e.g. Dynamic Programming, Normalization"
-                value={topicName}
-                onChange={(e) => setTopicName(e.target.value)}
-                className="w-full rounded-lg border border-border bg-canvas px-3 py-2 text-ink text-xs focus:outline-none focus:border-focus"
-              />
-            </div>
-
-            <button
-              type="submit"
-              disabled={uploading}
-              className="w-full py-2.5 px-4 rounded-xl bg-focus text-white font-semibold text-xs hover:bg-focus-hover shadow-sm transition-colors flex items-center justify-center gap-2 disabled:opacity-50"
-            >
-              {uploading ? (
-                <>
-                  <RefreshCw size={14} className="animate-spin" />
-                  <span>Processing & Indexing...</span>
-                </>
-              ) : (
-                <>
-                  <UploadCloud size={16} />
-                  <span>Upload & Embed</span>
-                </>
-              )}
-            </button>
-          </form>
-        </div>
+              <button
+                type="submit"
+                disabled={uploading}
+                className="w-full py-2.5 px-4 rounded-xl bg-focus text-white font-semibold text-xs hover:bg-focus-hover shadow-sm transition-all flex items-center justify-center gap-2 disabled:opacity-50 focus:outline-none focus:ring-2 focus:ring-focus/30"
+              >
+                {uploading ? (
+                  <>
+                    <RefreshCw size={14} className="animate-spin" />
+                    <span>Processing & Indexing...</span>
+                  </>
+                ) : (
+                  <>
+                    <UploadCloud size={15} />
+                    <span>Upload & Embed</span>
+                  </>
+                )}
+              </button>
+            </form>
+          </div>
+        </BentoCard>
 
         {/* Documents Table / List */}
-        <div className="lg:col-span-2 space-y-4">
-          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-            <div className="flex items-center gap-2">
-              <Filter size={14} className="text-ink-muted" />
+        <div className="lg:col-span-8 space-y-4 min-w-0">
+          <div className="glass-surface border rounded-2xl px-4 py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            <div className="flex flex-wrap items-center gap-2">
+              <Filter size={14} className="text-focus" />
               <span className="text-xs font-semibold text-ink">Filter by Subject:</span>
               <select
                 value={selectedSubject ?? ''}
                 onChange={(e) => setSelectedSubject(e.target.value ? Number(e.target.value) : undefined)}
-                className="rounded-lg border border-border bg-surface px-3 py-1.5 text-xs text-ink focus:outline-none focus:border-focus"
+                className="rounded-xl border border-border bg-surface/85 dark:bg-canvas/70 px-3 py-1.5 text-xs text-ink focus:outline-none focus:border-focus focus:ring-2 focus:ring-focus/15 transition-all"
               >
                 <option value="">All Subjects ({documents.length})</option>
                 {subjects.map((s) => (
@@ -419,46 +434,48 @@ export const MaterialsView: React.FC = () => {
                 ))}
               </select>
             </div>
-            <div className="text-xs text-ink-muted">
-              Total Chunks in Vector Store:{' '}
-              <span className="font-semibold text-ink">
-                {documents.reduce((acc, d) => acc + (d.total_chunks || d.chunks || 0), 0)}
-              </span>
+            <div className="flex items-center gap-2 text-xs text-ink-muted">
+              <span>Vector Chunks:</span>
+              <StatusPill tone="focus" dot className="font-mono text-[11px]">
+                <AnimatedNumber value={documents.reduce((acc, d) => acc + (d.total_chunks || d.chunks || 0), 0)} />
+              </StatusPill>
             </div>
           </div>
 
           {documents.length === 0 ? (
-            <div className="bg-surface border border-border rounded-2xl p-12 text-center space-y-3">
-              <div className="h-12 w-12 rounded-xl bg-surface-muted text-ink-muted flex items-center justify-center mx-auto">
-                <FileText size={24} />
+            <BentoCard interactive={false} className="p-12 text-center space-y-3">
+              <div className="h-12 w-12 rounded-2xl bg-surface-muted border border-border/80 text-ink-muted flex items-center justify-center mx-auto">
+                <FileText size={22} />
               </div>
               <h3 className="font-heading font-semibold text-base text-ink">No course materials uploaded yet</h3>
               <p className="text-xs text-ink-muted max-w-sm mx-auto">
                 Upload your course syllabus or lecture notes to enable AI tutor citations and deep knowledge retrieval.
               </p>
-            </div>
+            </BentoCard>
           ) : (
-            <div className="bg-surface border border-border rounded-2xl overflow-hidden shadow-sm">
+            <BentoCard interactive={false} className="overflow-hidden">
               <div className="overflow-x-auto">
                 <table className="w-full text-left border-collapse text-xs">
                   <thead>
-                    <tr className="border-b border-border bg-surface-muted/50 text-ink-muted font-medium">
-                      <th className="py-3 px-4">Document</th>
-                      <th className="py-3 px-4">Subject</th>
-                      <th className="py-3 px-4">Status</th>
-                      <th className="py-3 px-4 text-center">Pages / Chunks</th>
-                      <th className="py-3 px-4 text-right">Actions</th>
+                    <tr className="border-b border-border/80 bg-surface-muted/45 text-[11px] font-mono uppercase tracking-wider text-ink-muted">
+                      <th className="py-3 px-4 font-medium">Document</th>
+                      <th className="py-3 px-4 font-medium">Subject</th>
+                      <th className="py-3 px-4 font-medium">Status</th>
+                      <th className="py-3 px-4 font-medium text-center">Pages / Chunks</th>
+                      <th className="py-3 px-4 font-medium text-right">Actions</th>
                     </tr>
                   </thead>
-                  <tbody className="divide-y divide-border">
+                  <tbody className="divide-y divide-border/60">
                     {documents.map((doc) => {
                       const subj = subjects.find((s) => s.id === doc.subject_id);
                       return (
-                        <tr key={doc.id} className="hover:bg-surface-muted/30 transition-colors">
-                          <td className="py-3 px-4">
-                            <div className="flex items-center gap-2.5">
-                              <FileText size={18} className="text-focus flex-shrink-0" />
-                              <div className="truncate max-w-[200px] sm:max-w-xs">
+                        <tr key={doc.id} className="hover:bg-surface-muted/35 transition-colors">
+                          <td className="py-3.5 px-4">
+                            <div className="flex items-center gap-2.5 min-w-0">
+                              <div className="h-8 w-8 rounded-lg bg-focus/10 border border-focus/20 text-focus flex items-center justify-center flex-shrink-0">
+                                <FileText size={15} />
+                              </div>
+                              <div className="truncate max-w-[180px] sm:max-w-xs min-w-0">
                                 <span className="font-semibold text-ink block truncate" title={doc.filename}>
                                   {doc.filename}
                                 </span>
@@ -468,28 +485,28 @@ export const MaterialsView: React.FC = () => {
                               </div>
                             </div>
                           </td>
-                          <td className="py-3 px-4">
-                            <span className="px-2 py-0.5 rounded bg-surface-muted text-ink text-[11px] font-medium">
+                          <td className="py-3.5 px-4">
+                            <StatusPill tone="muted" className="text-[11px]">
                               {subj ? subj.name : `Subject #${doc.subject_id}`}
-                            </span>
+                            </StatusPill>
                           </td>
-                          <td className="py-3 px-4">{getStatusBadge(doc.status)}</td>
-                          <td className="py-3 px-4 text-center font-mono text-[11px] text-ink">
+                          <td className="py-3.5 px-4">{getStatusBadge(doc.status)}</td>
+                          <td className="py-3.5 px-4 text-center font-mono text-[11px] text-ink whitespace-nowrap">
                             {doc.total_pages || doc.pages || 1}p / {doc.total_chunks || doc.chunks || 0}c
                           </td>
-                          <td className="py-3 px-4 text-right">
+                          <td className="py-3.5 px-4 text-right">
                             <div className="flex items-center justify-end gap-1.5">
                               <button
                                 onClick={() => handleInspectChunks(doc)}
                                 title="Inspect Vector Chunks"
-                                className="p-1.5 rounded-lg border border-border hover:bg-surface-muted text-ink transition-colors"
+                                className="p-1.5 rounded-xl border border-border/80 bg-surface/65 hover:bg-surface-muted hover:border-focus/35 text-ink transition-all focus:outline-none focus:ring-2 focus:ring-focus/15"
                               >
                                 <Layers size={14} />
                               </button>
                               <button
                                 onClick={() => handleDelete(doc.id, doc.filename)}
                                 title="Delete Document & Chunks"
-                                className="p-1.5 rounded-lg border border-border hover:bg-weak-rose/10 hover:text-weak-rose text-ink-muted transition-colors"
+                                className="p-1.5 rounded-xl border border-border/80 bg-surface/65 hover:bg-weak/10 hover:border-weak/30 hover:text-weak text-ink-muted transition-all focus:outline-none focus:ring-2 focus:ring-weak/20"
                               >
                                 <Trash2 size={14} />
                               </button>
@@ -501,22 +518,29 @@ export const MaterialsView: React.FC = () => {
                   </tbody>
                 </table>
               </div>
-            </div>
+            </BentoCard>
           )}
 
-          {/* Modal / Panel for Inspected Chunks */}
+          {/* Panel for Inspected Chunks */}
           {selectedDocChunks && (
-            <div className="bg-surface border border-focus/30 rounded-2xl p-6 shadow-md space-y-4 animate-in fade-in">
-              <div className="flex items-center justify-between border-b border-border pb-3">
-                <div className="flex items-center gap-2">
-                  <Layers size={18} className="text-focus" />
-                  <h3 className="font-heading font-bold text-sm text-ink">
-                    Vector Store Chunks: {selectedDocChunks.doc.filename}
-                  </h3>
+            <div className="glass-surface-strong border border-focus/30 rounded-3xl p-5 md:p-6 shadow-xl space-y-4">
+              <div className="flex flex-wrap items-center justify-between gap-3 border-b border-border/80 pb-3.5">
+                <div className="flex items-center gap-2.5 min-w-0">
+                  <div className="h-8 w-8 rounded-xl bg-focus/10 border border-focus/20 text-focus flex items-center justify-center flex-shrink-0">
+                    <Layers size={15} />
+                  </div>
+                  <div className="min-w-0">
+                    <h3 className="font-heading font-bold text-sm text-ink truncate">
+                      Vector Store Chunks: {selectedDocChunks.doc.filename}
+                    </h3>
+                  </div>
+                  <StatusPill tone="focus" className="font-mono text-[10px]">
+                    {selectedDocChunks.chunks.length} chunks
+                  </StatusPill>
                 </div>
                 <button
                   onClick={() => setSelectedDocChunks(null)}
-                  className="text-xs text-ink-muted hover:text-ink font-semibold px-2 py-1 rounded border border-border hover:bg-surface-muted"
+                  className="text-xs text-ink-muted hover:text-ink font-semibold px-3 py-1.5 rounded-xl border border-border/80 bg-surface/70 hover:bg-surface-muted transition-all focus:outline-none focus:ring-2 focus:ring-focus/15"
                 >
                   Close
                 </button>
@@ -529,12 +553,19 @@ export const MaterialsView: React.FC = () => {
               ) : (
                 <div className="space-y-3 max-h-80 overflow-y-auto pr-1">
                   {selectedDocChunks.chunks.map((chk) => (
-                    <div key={chk.id} className="p-3 rounded-xl border border-border bg-canvas text-xs space-y-1.5">
-                      <div className="flex items-center justify-between text-[11px] text-ink-muted font-mono">
+                    <div
+                      key={chk.id}
+                      className="p-3.5 rounded-2xl border border-border/80 bg-surface-muted/35 dark:bg-canvas/55 text-xs space-y-2"
+                    >
+                      <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-ink-muted font-mono">
                         <span>Chunk #{chk.chunk_index + 1} (Page {chk.page_number})</span>
-                        {chk.token_count && <span>~{chk.token_count} tokens</span>}
+                        {chk.token_count && (
+                          <StatusPill tone="muted" className="font-mono text-[10px] py-0.5">
+                            ~{chk.token_count} tokens
+                          </StatusPill>
+                        )}
                       </div>
-                      <p className="text-ink text-[12px] leading-relaxed whitespace-pre-wrap font-sans bg-surface/50 p-2.5 rounded-lg border border-border/50">
+                      <p className="text-ink text-[12px] leading-relaxed whitespace-pre-wrap font-sans bg-surface/70 dark:bg-surface/40 p-3 rounded-xl border border-border/50">
                         {chk.content}
                       </p>
                     </div>

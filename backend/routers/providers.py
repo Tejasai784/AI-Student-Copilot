@@ -7,7 +7,7 @@ from pydantic import BaseModel
 from sqlalchemy.orm import Session
 
 from backend.config import settings, update_env_file
-from backend.deps import get_db_session, get_optional_current_user
+from backend.deps import get_db_session, get_optional_current_user, require_admin_user
 from backend.schemas import ApiResponse, ProviderDiagnosticsResponse
 from database.models import User
 from services.llm_client import (
@@ -21,7 +21,7 @@ router = APIRouter(prefix="/api/v1/providers", tags=["AI Providers"])
 
 
 @router.get("/diagnostics", response_model=ApiResponse[Dict[str, Any]])
-def get_provider_diagnostics(user: Optional[User] = Depends(get_optional_current_user)):
+def get_provider_diagnostics(admin_user: User = Depends(require_admin_user)):
     """Returns safe diagnostics for active AI models and connections (Requirement 9 & Amendments 1-2).
 
     Never displays or leaks raw API keys.
@@ -56,7 +56,7 @@ def get_provider_diagnostics(user: Optional[User] = Depends(get_optional_current
 
 
 @router.post("/test", response_model=ApiResponse[Dict[str, Any]])
-def test_provider_connection(user: Optional[User] = Depends(get_optional_current_user)):
+def test_provider_connection(admin_user: User = Depends(require_admin_user)):
     """Runs a minimal live connectivity test on the active provider and refreshes telemetry cache."""
     from models.ai_provider import AIProviderManager
     settings.reload()
@@ -86,7 +86,7 @@ class ProviderConfigureRequest(BaseModel):
 @router.post("/configure", response_model=ApiResponse[Dict[str, Any]])
 def configure_provider_keys(
     req: ProviderConfigureRequest,
-    user: Optional[User] = Depends(get_optional_current_user),
+    admin_user: User = Depends(require_admin_user),
 ):
     """Updates provider keys/models in local .env safely without ever echoing secret values."""
     from models.ai_provider import AIProviderManager

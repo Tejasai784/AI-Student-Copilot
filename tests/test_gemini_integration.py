@@ -87,16 +87,44 @@ def test_gemini_diagnostics_format():
 
 
 def test_api_diagnostics_endpoint():
-    """Test that /api/diagnostics endpoint outputs the 4 required fields and no secret."""
+    """Test that /api/diagnostics enforces admin auth and outputs the 4 required fields with no secret."""
+    import time
+    from database.database import get_db
+    from database.models import User
+    from backend.security import create_access_token, hash_password
+
     client = TestClient(app)
-    resp = client.get("/api/diagnostics")
-    assert resp.status_code == 200
-    data = resp.json()
-    assert "gemini_configured" in data
-    assert "gemini_connection" in data
-    assert "active_provider" in data
-    assert "active_model" in data
-    assert "api_key" not in json_str(data)
+    assert client.get("/api/diagnostics").status_code == 401
+
+    username = f"diag_admin_{int(time.time() * 1000)}"
+    with get_db() as db:
+        admin = User(
+            username=username,
+            email=f"{username}@example.com",
+            hashed_password=hash_password("TestAdminPass123!"),
+            full_name="Diag Admin",
+            role="admin",
+            is_active=True,
+        )
+        db.add(admin)
+        db.commit()
+    try:
+        token = create_access_token({"sub": username})
+        resp = client.get("/api/diagnostics", headers={"Authorization": f"Bearer {token}"})
+        assert resp.status_code == 200
+        data = resp.json()
+        assert "gemini_configured" in data
+        assert "gemini_connection" in data
+        assert "active_provider" in data
+        assert "active_model" in data
+        assert "database_url" not in data
+        assert "api_key" not in json_str(data)
+    finally:
+        with get_db() as db:
+            row = db.query(User).filter(User.username == username).first()
+            if row:
+                db.delete(row)
+                db.commit()
 
 
 def test_rag_tutor_pipeline_with_gemini(monkeypatch):

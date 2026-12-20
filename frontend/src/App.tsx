@@ -26,6 +26,8 @@ const queryClient = new QueryClient();
 
 export const AppContent: React.FC = () => {
   const [currentTab, setCurrentTab] = useState<NavTab>('dashboard');
+  const [pendingQuizTopic, setPendingQuizTopic] = useState<string | undefined>(undefined);
+  const [pendingTutorTopic, setPendingTutorTopic] = useState<string | undefined>(undefined);
 
   const isFullHeightTab = currentTab === 'chat';
 
@@ -52,7 +54,16 @@ export const AppContent: React.FC = () => {
             />
           )}
 
-          {currentTab === 'chat' && <ChatView />}
+          {currentTab === 'chat' && (
+            <ChatView
+              initialTopic={pendingTutorTopic}
+              onInitialTopicConsumed={() => setPendingTutorTopic(undefined)}
+              onStartFocusedPractice={(topic) => {
+                setPendingQuizTopic(topic);
+                setCurrentTab('quizzes');
+              }}
+            />
+          )}
 
           {currentTab === 'knowledge' && <KnowledgeView />}
 
@@ -60,7 +71,12 @@ export const AppContent: React.FC = () => {
 
           {currentTab === 'syllabus' && <SyllabusView />}
 
-          {currentTab === 'quizzes' && <QuizzesView />}
+          {currentTab === 'quizzes' && (
+            <QuizzesView
+              initialTopic={pendingQuizTopic}
+              onInitialTopicConsumed={() => setPendingQuizTopic(undefined)}
+            />
+          )}
 
           {currentTab === 'mock_exams' && <MockExamsView />}
 
@@ -70,8 +86,14 @@ export const AppContent: React.FC = () => {
 
           {currentTab === 'weaknesses' && (
             <WeaknessesView
-              onPracticeTopic={() => setCurrentTab('quizzes')}
-              onAskTutor={() => setCurrentTab('chat')}
+              onPracticeTopic={(topicName) => {
+                setPendingQuizTopic(topicName);
+                setCurrentTab('quizzes');
+              }}
+              onAskTutor={(topicName) => {
+                setPendingTutorTopic(topicName);
+                setCurrentTab('chat');
+              }}
             />
           )}
 

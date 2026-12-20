@@ -11,7 +11,7 @@ interface BentoCardProps extends React.HTMLAttributes<HTMLDivElement> {
   delay?: number;
   variant?: 'default' | 'hero' | 'subtle';
   interactive?: boolean;
-  children: React.ReactNode;
+  children?: React.ReactNode;
 }
 
 /**
@@ -246,6 +246,36 @@ export const StatusPill: React.FC<{
     </span>
   );
 };
+
+/**
+ * Minimal Linear-inspired page header with mono eyebrow, tight heading, and optional right slot.
+ */
+export const PageHeader: React.FC<{
+  eyebrow: string;
+  title: string;
+  description?: string;
+  action?: React.ReactNode;
+}> = ({ eyebrow, title, description, action }) => (
+  <motion.div
+    initial={{ opacity: 0, y: 8 }}
+    animate={{ opacity: 1, y: 0 }}
+    transition={{ duration: 0.3, ease: EASE_OUT_EXPO }}
+    className="flex flex-col md:flex-row md:items-end justify-between gap-4 pb-1"
+  >
+    <div className="space-y-1">
+      <p className="text-[11px] font-mono uppercase tracking-[0.14em] text-focus font-medium">
+        {eyebrow}
+      </p>
+      <h2 className="font-heading font-bold text-2xl md:text-3xl text-ink tracking-tight">
+        {title}
+      </h2>
+      {description && (
+        <p className="text-xs md:text-sm text-ink-muted max-w-2xl">{description}</p>
+      )}
+    </div>
+    {action && <div className="flex flex-wrap items-center gap-2 flex-shrink-0">{action}</div>}
+  </motion.div>
+);
 
 /**
  * Accessible Radix UI Tooltip wrapper for sidebar items and icon controls.

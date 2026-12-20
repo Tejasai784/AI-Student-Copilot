@@ -93,3 +93,47 @@ def get_optional_current_user(
         user = ensure_default_user(db)
     return user
 
+
+def require_authenticated_user(
+    token: Optional[str] = Depends(get_token_from_request),
+    db: Session = Depends(get_db_session),
+) -> User:
+    """Strictly requires a valid access token (never falls back to default user)."""
+    credentials_exception = HTTPException(
+        status_code=status.HTTP_401_UNAUTHORIZED,
+        detail="Authentication required.",
+        headers={"WWW-Authenticate": "Bearer"},
+    )
+    if not token:
+        raise credentials_exception
+    try:
+        payload = decode_token(token)
+        username: Optional[str] = payload.get("sub")
+        token_type: Optional[str] = payload.get("type")
+        if not username or token_type != "access":
+            raise credentials_exception
+    except jwt.PyJWTError:
+        raise credentials_exception
+
+    user = db.query(User).filter(User.username == username).first()
+    if user is None:
+        raise credentials_exception
+    if not user.is_active:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Account is inactive.",
+        )
+    return user
+
+
+def require_admin_user(
+    user: User = Depends(require_authenticated_user),
+) -> User:
+    """Enforces explicit administrator role (401 if anonymous, 403 if non-admin)."""
+    if (user.role or "").strip().lower() != "admin":
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Administrator privileges required.",
+        )
+    return user
+

@@ -233,29 +233,59 @@ def test_study_plan_and_quizzes(client):
 # ============================================================================
 
 def test_diagnostics_and_providers(client):
-    # Health probe
+    import time
+    from database.database import get_db
+    from backend.security import create_access_token, hash_password
+
+    # Health probe (public minimal)
     h_res = client.get("/api/v1/diagnostics/health")
     assert h_res.status_code == 200
     assert h_res.json()["data"]["status"] == "healthy"
 
-    # System metrics
-    sys_res = client.get("/api/v1/diagnostics/system")
-    assert sys_res.status_code == 200
-    assert "upload_storage_mb" in sys_res.json()["data"]
+    # Admin endpoints reject anonymous requests
+    assert client.get("/api/v1/diagnostics/system").status_code == 401
+    assert client.get("/api/v1/providers/diagnostics").status_code == 401
 
-    # Provider diagnostics (Requirement 9 & Amendments 1-2)
-    p_res = client.get("/api/v1/providers/diagnostics")
-    assert p_res.status_code == 200
-    p_data = p_res.json()["data"]
-    assert "gemini_configured" in p_data
-    assert "gemini_connection" in p_data
-    assert "active_provider" in p_data
-    assert "active_model" in p_data
-    assert "fallback_models" in p_data
-    # Verify no raw API keys are exposed
-    raw_text = p_res.text
-    assert "AIza" not in raw_text
-    assert "sk-" not in raw_text
+    username = f"p1_admin_{int(time.time() * 1000)}"
+    with get_db() as db:
+        admin = User(
+            username=username,
+            email=f"{username}@example.com",
+            hashed_password=hash_password("TestAdminPass123!"),
+            full_name="Phase1 Admin",
+            role="admin",
+            is_active=True,
+        )
+        db.add(admin)
+        db.commit()
+
+    try:
+        headers = {"Authorization": f"Bearer {create_access_token({'sub': username})}"}
+
+        # System metrics (admin-only)
+        sys_res = client.get("/api/v1/diagnostics/system", headers=headers)
+        assert sys_res.status_code == 200
+        assert "upload_storage_mb" in sys_res.json()["data"]
+
+        # Provider diagnostics (admin-only, Requirement 9 & Amendments 1-2)
+        p_res = client.get("/api/v1/providers/diagnostics", headers=headers)
+        assert p_res.status_code == 200
+        p_data = p_res.json()["data"]
+        assert "gemini_configured" in p_data
+        assert "gemini_connection" in p_data
+        assert "active_provider" in p_data
+        assert "active_model" in p_data
+        assert "fallback_models" in p_data
+        # Verify no raw API keys are exposed
+        raw_text = p_res.text
+        assert "AIza" not in raw_text
+        assert "sk-" not in raw_text
+    finally:
+        with get_db() as db:
+            row = db.query(User).filter(User.username == username).first()
+            if row:
+                db.delete(row)
+                db.commit()
 
 
 def test_cors_configuration(client):

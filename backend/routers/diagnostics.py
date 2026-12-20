@@ -9,7 +9,7 @@ from sqlalchemy.orm import Session
 from sqlalchemy import text
 
 from backend.config import settings
-from backend.deps import get_db_session, get_optional_current_user
+from backend.deps import get_db_session, require_admin_user
 from backend.schemas import ApiResponse
 from database.database import get_database_engine_label
 from database.models import User, Document, Subject, DocumentChunk
@@ -20,16 +20,13 @@ router = APIRouter(prefix="/api/v1/diagnostics", tags=["System Diagnostics"])
 
 @router.api_route("/health", methods=["GET", "HEAD"], response_model=ApiResponse[Dict[str, Any]])
 def health_check(db: Session = Depends(get_db_session)):
-    """Liveness and readiness health check probe."""
+    """Public minimal liveness/readiness health probe for deployment monitoring."""
     db_ok = False
     try:
         db.execute(text("SELECT 1"))
         db_ok = True
     except Exception:
         db_ok = False
-
-    vs = get_vector_store()
-    vector_count = vs.count()
 
     return ApiResponse(
         success=db_ok,
@@ -38,7 +35,6 @@ def health_check(db: Session = Depends(get_db_session)):
             "app_name": settings.APP_NAME,
             "version": settings.APP_VERSION,
             "database_connected": db_ok,
-            "vector_store_indexed_chunks": vector_count,
             "timestamp": datetime.now(timezone.utc).isoformat()
         }
     )
@@ -47,7 +43,7 @@ def health_check(db: Session = Depends(get_db_session)):
 @router.get("/system", response_model=ApiResponse[Dict[str, Any]])
 def system_statistics(
     db: Session = Depends(get_db_session),
-    user: Optional[User] = Depends(get_optional_current_user)
+    admin_user: User = Depends(require_admin_user),
 ):
     """Returns platform storage and entity statistics."""
     doc_count = db.query(Document).count()

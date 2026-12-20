@@ -9,34 +9,34 @@ export default {
     extend: {
       colors: {
         ink: {
-          DEFAULT: 'var(--color-ink)',
-          muted: 'var(--color-ink-muted)',
+          DEFAULT: 'rgb(var(--rgb-ink) / <alpha-value>)',
+          muted: 'rgb(var(--rgb-ink-muted) / <alpha-value>)',
         },
         canvas: {
-          DEFAULT: 'var(--color-canvas)',
+          DEFAULT: 'rgb(var(--rgb-canvas) / <alpha-value>)',
         },
         surface: {
-          DEFAULT: 'var(--color-surface)',
-          muted: 'var(--color-surface-muted)',
+          DEFAULT: 'rgb(var(--rgb-surface) / <alpha-value>)',
+          muted: 'rgb(var(--rgb-surface-muted) / <alpha-value>)',
         },
         border: {
-          DEFAULT: 'var(--color-border)',
+          DEFAULT: 'rgb(var(--rgb-border) / <alpha-value>)',
         },
         focus: {
-          DEFAULT: 'var(--color-focus)',
-          hover: 'var(--color-focus-hover)',
+          DEFAULT: 'rgb(var(--rgb-focus) / <alpha-value>)',
+          hover: 'rgb(var(--rgb-focus-hover) / <alpha-value>)',
         },
         spark: {
-          DEFAULT: 'var(--color-spark)',
-          amber: 'var(--color-spark)',
+          DEFAULT: 'rgb(var(--rgb-spark) / <alpha-value>)',
+          amber: 'rgb(var(--rgb-spark) / <alpha-value>)',
         },
         weak: {
-          DEFAULT: 'var(--color-weak)',
-          rose: 'var(--color-weak)',
+          DEFAULT: 'rgb(var(--rgb-weak) / <alpha-value>)',
+          rose: 'rgb(var(--rgb-weak) / <alpha-value>)',
         },
         good: {
-          DEFAULT: 'var(--color-good)',
-          leaf: 'var(--color-good)',
+          DEFAULT: 'rgb(var(--rgb-good) / <alpha-value>)',
+          leaf: 'rgb(var(--rgb-good) / <alpha-value>)',
         },
       },
       fontFamily: {

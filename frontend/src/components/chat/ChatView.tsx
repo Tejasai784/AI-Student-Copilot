@@ -1,6 +1,7 @@
 import React, { useState, useEffect, useRef } from 'react';
 import { motion } from 'framer-motion';
 import * as Popover from '@radix-ui/react-popover';
+import * as Dialog from '@radix-ui/react-dialog';
 import {
   Send,
   Square,
@@ -27,11 +28,17 @@ import {
   Paperclip,
   Image as ImageIcon,
   Upload,
+  Copy,
+  RotateCcw,
+  MessageSquare,
+  X,
+  Award,
 } from 'lucide-react';
 import { api } from '../../lib/api';
 import { streamChat } from '../../lib/streaming';
 import { useVoiceAssistant } from '../../hooks/useVoiceAssistant';
 import { Conversation, Message, CitationItem, Subject, ChatAttachmentItem } from '../../types';
+import { MarkdownContent } from '../ui/MarkdownContent';
 import {
   StagedAttachment,
   StagedAttachmentsBar,
@@ -53,7 +60,17 @@ function isImageFile(file: File): boolean {
   return false;
 }
 
-export const ChatView: React.FC = () => {
+interface ChatViewProps {
+  initialTopic?: string;
+  onInitialTopicConsumed?: () => void;
+  onStartFocusedPractice?: (topicName: string) => void;
+}
+
+export const ChatView: React.FC<ChatViewProps> = ({
+  initialTopic,
+  onInitialTopicConsumed,
+  onStartFocusedPractice,
+}) => {
   const [conversations, setConversations] = useState<Conversation[]>([]);
   const [activeConvId, setActiveConvId] = useState<number | null>(null);
   const [messages, setMessages] = useState<Message[]>([]);
@@ -61,6 +78,14 @@ export const ChatView: React.FC = () => {
   const [style, setStyle] = useState('Simple explanation');
   const [subjects, setSubjects] = useState<Subject[]>([]);
   const [selectedSubjectId, setSelectedSubjectId] = useState<number | undefined>(undefined);
+  const [mobileHistoryOpen, setMobileHistoryOpen] = useState(false);
+  const [copiedMsgId, setCopiedMsgId] = useState<string | null>(null);
+  const [regeneratingMsgId, setRegeneratingMsgId] = useState<number | null>(null);
+  const [pendingTopicContext, setPendingTopicContext] = useState<string | null>(null);
+  const [lastFailedRequest, setLastFailedRequest] = useState<{
+    question: string;
+    attachmentIds: string[];
+  } | null>(null);
 
   // Streaming State
   const [isStreaming, setIsStreaming] = useState(false);
@@ -322,10 +347,50 @@ export const ChatView: React.FC = () => {
     .filter((a) => a.uploaded && !a.error)
     .map((a) => a.uploaded!);
 
-  const handleSend = async (overrideText?: string) => {
+  // Handle weak-topic remediation handoff (prefills composer for student confirmation before sending)
+  useEffect(() => {
+    if (initialTopic && initialTopic.trim()) {
+      const clean = initialTopic.trim();
+      setPendingTopicContext(clean);
+      setInputQuestion(
+        `Explain "${clean}" clearly with key concepts, an example, and likely exam points.`
+      );
+      onInitialTopicConsumed?.();
+    }
+  }, [initialTopic]);
+
+  const handleCopyMessage = async (msgId: string, content: string) => {
+    try {
+      await navigator.clipboard.writeText(content);
+      setCopiedMsgId(msgId);
+      setTimeout(() => setCopiedMsgId((cur) => (cur === msgId ? null : cur)), 1800);
+    } catch {
+      // Clipboard API unavailable
+    }
+  };
+
+  const handleRegenerateResponse = (assistantMsgIndex: number, assistantMsgId: number) => {
+    if (isStreaming || regeneratingMsgId !== null) return;
+    // Walk backward from the assistant message to find the student's prompt
+    let sourceUserMsg: Message | null = null;
+    for (let i = assistantMsgIndex - 1; i >= 0; i--) {
+      if (messages[i]?.role === 'user') {
+        sourceUserMsg = messages[i];
+        break;
+      }
+    }
+    if (!sourceUserMsg) return;
+    setRegeneratingMsgId(assistantMsgId);
+    const attIds = (sourceUserMsg.attachments || []).map((a) => a.id);
+    void handleSend(sourceUserMsg.content, attIds).finally(() => {
+      setRegeneratingMsgId(null);
+    });
+  };
+
+  const handleSend = async (overrideText?: string, overrideAttachmentIds?: string[]) => {
     if (isStreaming || hasUploadingAttachments) return;
     const rawQ = (overrideText ?? inputQuestion).trim();
-    const attachmentIds = readyAttachments.map((a) => a.id);
+    const attachmentIds = overrideAttachmentIds ?? readyAttachments.map((a) => a.id);
     if (!rawQ && attachmentIds.length === 0) return;
 
     const q =
@@ -335,16 +400,21 @@ export const ChatView: React.FC = () => {
         .slice(0, 2)
         .join(', ')}`;
 
-    // Capture optimistic attachment metadata and release local previews
-    const sentAttachments = [...readyAttachments];
-    stagedAttachments.forEach((s) => {
-      if (s.localPreviewUrl) URL.revokeObjectURL(s.localPreviewUrl);
-    });
-    setStagedAttachments([]);
+    // Capture optimistic attachment metadata and release local previews only when using staged tray
+    const sentAttachments = overrideAttachmentIds ? [] : [...readyAttachments];
+    if (!overrideAttachmentIds) {
+      stagedAttachments.forEach((s) => {
+        if (s.localPreviewUrl) URL.revokeObjectURL(s.localPreviewUrl);
+      });
+      setStagedAttachments([]);
+    }
 
     voice.stopSpeaking();
     setChatError(null);
-    setInputQuestion('');
+    setLastFailedRequest(null);
+    if (overrideText === undefined) {
+      setInputQuestion('');
+    }
     setIsStreaming(true);
     setStreamTokens('');
     setStreamSources([]);
@@ -460,6 +530,7 @@ export const ChatView: React.FC = () => {
               }
             } catch (fallbackErr: any) {
               console.error('Direct chat API also failed:', fallbackErr);
+              setLastFailedRequest({ question: q, attachmentIds });
               setChatError(fallbackErr?.message || 'Unable to reach AI Tutor service.');
             }
           },
@@ -544,6 +615,20 @@ export const ChatView: React.FC = () => {
                 {voice.sttMode === 'cloud' ? 'Done & Transcribe' : 'Stop'}
               </button>
             )}
+            {!voice.isListening && chatError && lastFailedRequest && (
+              <button
+                type="button"
+                onClick={() => {
+                  const retryReq = lastFailedRequest;
+                  setChatError(null);
+                  setLastFailedRequest(null);
+                  void handleSend(retryReq.question, retryReq.attachmentIds);
+                }}
+                className="px-2.5 py-0.5 rounded-md bg-weak/20 hover:bg-weak/30 text-weak text-[11px] font-semibold transition-colors"
+              >
+                Retry
+              </button>
+            )}
             {!voice.isListening && (voice.voiceError || chatError || voice.voiceNotice) && (
               <button
                 type="button"
@@ -551,6 +636,7 @@ export const ChatView: React.FC = () => {
                   voice.setVoiceError(null);
                   voice.setVoiceNotice(null);
                   setChatError(null);
+                  setLastFailedRequest(null);
                 }}
                 className="text-[11px] font-semibold underline"
               >
@@ -807,9 +893,20 @@ export const ChatView: React.FC = () => {
             <p className="text-xs text-ink-muted">PNG, JPG, WEBP, GIF, PDF, DOCX, TXT, MD, CSV, JSON</p>
           </div>
         )}
-        {/* Top Control Bar + Voice Assistant Toolbar (Frosted Glass) */}
+      {/* Top Control Bar + Voice Assistant Toolbar (Frosted Glass) */}
         <div className="border-b glass-surface px-4 py-2 flex flex-wrap items-center justify-between gap-2 flex-shrink-0">
-          <div className="flex flex-wrap items-center gap-3">
+          <div className="flex flex-wrap items-center gap-2.5">
+            {/* Mobile Conversation History Drawer Trigger (< lg) */}
+            <button
+              type="button"
+              onClick={() => setMobileHistoryOpen(true)}
+              className="lg:hidden flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-border bg-canvas hover:border-focus/40 text-xs font-semibold text-ink transition-colors"
+              aria-label="Open chat history"
+            >
+              <MessageSquare size={14} className="text-focus" />
+              <span>Chats</span>
+            </button>
+
             <div className="flex items-center gap-2">
               <span className="text-xs font-semibold text-ink-muted">Subject:</span>
               <select
@@ -994,7 +1091,37 @@ export const ChatView: React.FC = () => {
             <div className="flex-1 overflow-y-auto p-4 md:p-6">
               <div className="max-w-reading mx-auto space-y-6">
 
-            {messages.map((m) => {
+            {pendingTopicContext && (
+              <div className="w-full max-w-reading mx-auto px-4 py-2.5 rounded-xl bg-focus/10 border border-focus/30 flex flex-wrap items-center justify-between gap-2 text-xs">
+                <div className="flex items-center gap-2 min-w-0">
+                  <Sparkles size={14} className="text-focus flex-shrink-0" />
+                  <span className="text-ink truncate">
+                    Focused remediation topic ready: <strong>{pendingTopicContext}</strong> — review and press Send.
+                  </span>
+                </div>
+                <div className="flex items-center gap-2 flex-shrink-0">
+                  {onStartFocusedPractice && (
+                    <button
+                      type="button"
+                      onClick={() => onStartFocusedPractice(pendingTopicContext)}
+                      className="px-2.5 py-1 rounded-lg bg-surface border border-border hover:border-focus/40 text-ink font-semibold text-[11px] flex items-center gap-1 transition-colors"
+                    >
+                      <Award size={12} className="text-focus" />
+                      <span>Practice Quiz</span>
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => setPendingTopicContext(null)}
+                    className="text-ink-muted hover:text-ink text-[11px] font-medium"
+                  >
+                    Dismiss
+                  </button>
+                </div>
+              </div>
+            )}
+
+            {messages.map((m, msgIndex) => {
               const isUser = m.role === 'user';
               return (
                 <motion.div
@@ -1020,11 +1147,13 @@ export const ChatView: React.FC = () => {
                   ) : (
                     /* AI Assistant Response — Full-width Prose per §7A */
                     <div className="w-full space-y-3 pt-2">
-                      <div className="flex items-center gap-2 text-xs text-ink-muted font-medium pb-1 border-b border-border/40">
-                        <span className="font-heading font-semibold text-focus">AI Tutor</span>
-                        <span>·</span>
-                        <span className="font-mono text-[11px]">{m.agent_name || 'Gemini 2.0 Flash'}</span>
-                        <div className="ml-auto flex items-center gap-3">
+                      <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-1.5 text-xs text-ink-muted font-medium pb-1.5 border-b border-border/40">
+                        <div className="flex items-center gap-2 min-w-0">
+                          <span className="font-heading font-semibold text-focus whitespace-nowrap">AI Tutor</span>
+                          <span>·</span>
+                          <span className="font-mono text-[11px] truncate">{m.agent_name || 'Gemini 2.0 Flash'}</span>
+                        </div>
+                        <div className="flex flex-wrap items-center gap-x-3 gap-y-1.5">
                           {voice.ttsSupported && m.content && (
                             <button
                               type="button"
@@ -1049,6 +1178,39 @@ export const ChatView: React.FC = () => {
                               )}
                             </button>
                           )}
+                          {m.content && (
+                            <button
+                              type="button"
+                              onClick={() => void handleCopyMessage(String(m.id), m.content)}
+                              className="text-xs flex items-center gap-1 font-semibold text-ink-muted hover:text-focus transition-colors"
+                              title="Copy response"
+                            >
+                              {copiedMsgId === String(m.id) ? (
+                                <>
+                                  <Check size={12} className="text-good" />
+                                  <span className="text-good">Copied</span>
+                                </>
+                              ) : (
+                                <>
+                                  <Copy size={12} />
+                                  <span>Copy</span>
+                                </>
+                              )}
+                            </button>
+                          )}
+                          <button
+                            type="button"
+                            disabled={isStreaming || regeneratingMsgId !== null}
+                            onClick={() => handleRegenerateResponse(msgIndex, m.id)}
+                            className="text-xs flex items-center gap-1 font-semibold text-ink-muted hover:text-focus transition-colors disabled:opacity-40"
+                            title="Regenerate response using this conversation"
+                          >
+                            <RotateCcw
+                              size={12}
+                              className={regeneratingMsgId === m.id ? 'animate-spin' : ''}
+                            />
+                            <span>Regenerate</span>
+                          </button>
                           {m.citations && m.citations.length > 0 && (
                             <button
                               onClick={() => setSelectedCitations(m.citations || [])}
@@ -1061,10 +1223,8 @@ export const ChatView: React.FC = () => {
                         </div>
                       </div>
 
-                      {/* Main Prose Content */}
-                      <div className="prose dark:prose-invert max-w-none text-ink text-sm leading-relaxed space-y-2 whitespace-pre-wrap font-sans">
-                        {m.content}
-                      </div>
+                      {/* Main Markdown Content (GFM tables, syntax-highlighted code, safe) */}
+                      <MarkdownContent content={m.content} />
 
                       {/* Citation Pill Chips */}
                       {m.citations && m.citations.length > 0 && (
@@ -1109,9 +1269,13 @@ export const ChatView: React.FC = () => {
                   </div>
                 )}
 
-                <div className="prose dark:prose-invert max-w-none text-ink text-sm leading-relaxed space-y-2 whitespace-pre-wrap font-sans">
-                  {streamTokens || 'Synthesizing response from retrieved materials...'}
-                </div>
+                {streamTokens ? (
+                  <MarkdownContent content={streamTokens} />
+                ) : (
+                  <div className="text-sm text-ink-muted italic">
+                    Synthesizing response from retrieved materials...
+                  </div>
+                )}
 
                 {streamSources.length > 0 && (
                   <div className="flex flex-wrap items-center gap-1.5 pt-2">
@@ -1174,7 +1338,92 @@ export const ChatView: React.FC = () => {
           </div>
         </div>
       )}
-      {/* 5. Full-size Image Lightbox Preview */}
+      {/* 5. Accessible Radix UI Mobile Conversation History Drawer (< lg) */}
+      <Dialog.Root open={mobileHistoryOpen} onOpenChange={setMobileHistoryOpen}>
+        <Dialog.Portal>
+          <Dialog.Overlay className="fixed inset-0 z-50 bg-black/55 backdrop-blur-sm lg:hidden" />
+          <Dialog.Content className="fixed inset-y-0 left-0 z-50 w-72 max-w-[85vw] glass-surface-strong border-r border-border flex flex-col p-3.5 shadow-2xl lg:hidden focus:outline-none space-y-3">
+            <div className="flex items-center justify-between pb-2 border-b border-border/80">
+              <Dialog.Title className="font-heading font-bold text-sm text-ink flex items-center gap-2">
+                <MessageSquare size={15} className="text-focus" />
+                <span>Chat History</span>
+              </Dialog.Title>
+              <Dialog.Close asChild>
+                <button
+                  type="button"
+                  aria-label="Close chat history"
+                  className="p-1.5 rounded-lg text-ink-muted hover:text-ink hover:bg-surface-muted transition-colors"
+                >
+                  <X size={16} />
+                </button>
+              </Dialog.Close>
+            </div>
+
+            <button
+              type="button"
+              onClick={() => {
+                setMobileHistoryOpen(false);
+                void createNewChat();
+              }}
+              className="w-full flex items-center justify-center gap-2 py-2.5 px-4 rounded-xl bg-focus hover:bg-focus-hover text-white font-semibold text-xs shadow-sm transition-all"
+            >
+              <Plus size={15} />
+              <span>New Study Chat</span>
+            </button>
+
+            <div className="text-[10px] font-mono font-semibold tracking-[0.12em] text-ink-muted/70 uppercase px-1">
+              Recent Discussions
+            </div>
+
+            <div className="flex-1 overflow-y-auto space-y-1">
+              {conversations.map((c) => (
+                <div
+                  key={c.id}
+                  onClick={() => {
+                    void selectConversation(c.id);
+                    setMobileHistoryOpen(false);
+                  }}
+                  role="button"
+                  tabIndex={0}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter' || e.key === ' ') {
+                      e.preventDefault();
+                      void selectConversation(c.id);
+                      setMobileHistoryOpen(false);
+                    }
+                  }}
+                  className={`group flex items-center justify-between p-2.5 rounded-lg text-xs cursor-pointer transition-colors ${
+                    activeConvId === c.id
+                      ? 'bg-focus/15 text-focus font-semibold'
+                      : 'text-ink-muted hover:bg-surface-muted hover:text-ink'
+                  }`}
+                >
+                  <div className="flex items-center gap-2 overflow-hidden">
+                    <FileText size={14} className="flex-shrink-0" />
+                    <span className="truncate">{c.title || 'Conversation'}</span>
+                  </div>
+                  <button
+                    type="button"
+                    aria-label={`Delete ${c.title || 'conversation'}`}
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      void deleteCurrentChat(c.id);
+                    }}
+                    className="p-1 rounded text-ink-muted hover:text-weak transition-colors"
+                  >
+                    <Trash2 size={13} />
+                  </button>
+                </div>
+              ))}
+              {conversations.length === 0 && (
+                <p className="text-xs text-ink-muted text-center py-6">No saved chats yet.</p>
+              )}
+            </div>
+          </Dialog.Content>
+        </Dialog.Portal>
+      </Dialog.Root>
+
+      {/* 6. Full-size Image Lightbox Preview */}
       <ImageLightboxModal image={lightboxImage} onClose={() => setLightboxImage(null)} />
     </div>
   );

@@ -170,6 +170,8 @@ export const AppShell: React.FC<AppShellProps> = ({ currentTab, onSelectTab, chi
       ? `@${authUser.username} · ${studentBranchOrCourse}`
       : `${studentBranchOrCourse} · ${studentYear}`;
 
+  const isAdmin = (authUser?.role || '').trim().toLowerCase() === 'admin';
+
   const navGroups = [
     {
       label: 'Learn',
@@ -204,7 +206,7 @@ export const AppShell: React.FC<AppShellProps> = ({ currentTab, onSelectTab, chi
         { id: 'memory', label: 'Personalization', icon: Brain },
         { id: 'agents', label: 'Agent Traces', icon: Activity },
         { id: 'settings', label: 'Settings', icon: SettingsIcon },
-        { id: 'diagnostics', label: 'Diagnostics', icon: Server },
+        ...(isAdmin ? [{ id: 'diagnostics', label: 'Diagnostics', icon: Server }] : []),
       ],
     },
   ];

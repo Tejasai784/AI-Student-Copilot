@@ -13,12 +13,15 @@ from fastapi import FastAPI, Depends, HTTPException, UploadFile, File, Form, Que
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse, HTMLResponse
 from pydantic import BaseModel, Field
+from sqlalchemy import text
 from sqlalchemy.orm import Session
 
 from backend.config import settings
+from backend.deps import get_db_session, require_admin_user
 from backend.logging_config import logger
 from backend.security import mask_secret, safe_user_error
 from database.database import init_db, get_db
+from database.models import User
 from database.crud import (
     get_student_profile,
     create_or_update_student_profile,
@@ -153,7 +156,7 @@ async def global_exception_handler(request: Request, exc: Exception):
     logger.error(f"Global exception handler caught on {request.url.path}: {exc}", exc_info=True)
     return JSONResponse(
         status_code=500,
-        content={"success": False, "error": str(exc), "message": "Internal server error"},
+        content={"success": False, "error": safe_user_error(exc), "message": "Internal server error"},
         headers=headers,
     )
 
@@ -259,17 +262,18 @@ class MemoryCreateRequest(BaseModel):
 
 @app.api_route("/api/health", methods=["GET", "HEAD"], tags=["System"])
 def health_check(db: Session = Depends(get_db_session)):
-    """System health check and diagnostic status."""
-    v_store = get_vector_store()
+    """Public minimal system health check for deployment monitoring."""
+    db_ok = False
+    try:
+        db.execute(text("SELECT 1"))
+        db_ok = True
+    except Exception:
+        db_ok = False
     return {
-        "status": "healthy",
+        "status": "healthy" if db_ok else "unhealthy",
         "app_name": settings.APP_NAME,
         "version": settings.APP_VERSION,
-        "environment": settings.APP_ENV,
-        "database": "connected",
-        "vector_store_chunks": v_store.count(),
-        "ai_providers": configured_providers(),
-        "registered_tools_count": len(get_tool_registry().list_tools()),
+        "database": "connected" if db_ok else "disconnected",
         "timestamp": datetime.now(timezone.utc).isoformat()
     }
 
@@ -696,11 +700,19 @@ def get_readiness_report(subject_id: Optional[int] = Query(None), db: Session = 
 
 
 @app.get("/api/diagnostics", tags=["System"])
-def get_diagnostics(db: Session = Depends(get_db_session)):
-    """Developer and diagnostics telemetry."""
+def get_diagnostics(
+    db: Session = Depends(get_db_session),
+    admin_user: User = Depends(require_admin_user),
+):
+    """Admin-only developer and diagnostics telemetry."""
     settings.reload()
     v_store = get_vector_store()
     diag = get_gemini_diagnostics()
+    masked_db = (
+        settings.DATABASE_URL.split("///")[-1]
+        if settings.DATABASE_URL.startswith("sqlite")
+        else "postgresql://***configured***"
+    )
     return {
         "system": "OK",
         "app_name": settings.APP_NAME,
@@ -709,8 +721,7 @@ def get_diagnostics(db: Session = Depends(get_db_session)):
         "gemini_connection": diag["gemini_connection"],
         "active_provider": diag["active_provider"],
         "active_model": diag["active_model"],
-        "database_url": settings.DATABASE_URL.split("///")[-1],
-        "vector_store_path": str(settings.VECTOR_STORE_PATH),
+        "database_url_masked": masked_db,
         "total_vector_chunks": v_store.count(),
         "registered_tools": [t["name"] for t in get_tool_registry().list_tools()],
         "server_time": datetime.now(timezone.utc).isoformat()

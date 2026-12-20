@@ -211,14 +211,39 @@ def test_phase7_memory_and_diagnostics_api(client):
     res_del = client.delete(f"/api/v1/memory/{mem_id}")
     assert res_del.status_code == 200
 
-    # Diagnostics system
-    res_diag = client.get("/api/v1/diagnostics/system")
-    assert res_diag.status_code == 200
-    diag_data = res_diag.json()["data"]
-    assert "documents_count" in diag_data
-    assert "vector_store_count" in diag_data
+    # Diagnostics system (admin-only)
+    import time
+    from backend.security import create_access_token, hash_password
 
-    # Diagnostics health
+    assert client.get("/api/v1/diagnostics/system").status_code == 401
+    admin_username = f"p7_admin_{int(time.time() * 1000)}"
+    with get_db() as db:
+        db.add(
+            User(
+                username=admin_username,
+                email=f"{admin_username}@example.com",
+                hashed_password=hash_password("TestAdminPass123!"),
+                full_name="Phase7 Admin",
+                role="admin",
+                is_active=True,
+            )
+        )
+        db.commit()
+    try:
+        admin_headers = {"Authorization": f"Bearer {create_access_token({'sub': admin_username})}"}
+        res_diag = client.get("/api/v1/diagnostics/system", headers=admin_headers)
+        assert res_diag.status_code == 200
+        diag_data = res_diag.json()["data"]
+        assert "documents_count" in diag_data
+        assert "vector_store_count" in diag_data
+    finally:
+        with get_db() as db:
+            row = db.query(User).filter(User.username == admin_username).first()
+            if row:
+                db.delete(row)
+                db.commit()
+
+    # Diagnostics health (public minimal)
     res_health = client.get("/api/v1/diagnostics/health")
     assert res_health.status_code == 200
     assert res_health.json()["data"]["status"] == "healthy"
