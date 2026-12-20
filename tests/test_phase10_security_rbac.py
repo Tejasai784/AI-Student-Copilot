@@ -227,3 +227,65 @@ def test_register_cannot_self_assign_admin_role(rbac_client):
     token = login_resp.json()["data"]["access_token"]
     resp = client.get("/api/v1/diagnostics/system", headers={"Authorization": f"Bearer {token}"})
     assert resp.status_code == 403
+
+
+def test_case_insensitive_username_and_email_login(rbac_client):
+    client, _ = rbac_client
+
+    reg = client.post(
+        "/api/v1/auth/register",
+        json={
+            "username": "CaseUser_10",
+            "email": "CaseUser@Example.COM",
+            "password": "StrongPassword123!",
+            "full_name": "Case Test",
+        },
+    )
+    assert reg.status_code == 200
+    assert reg.json()["data"]["username"] == "CaseUser_10"
+    assert reg.json()["data"]["email"] == "caseuser@example.com"
+
+    # Case-insensitive duplicate username & email must be rejected
+    dup_user = client.post(
+        "/api/v1/auth/register",
+        json={
+            "username": "caseuser_10",
+            "email": "other@example.com",
+            "password": "StrongPassword123!",
+        },
+    )
+    assert dup_user.status_code == 400
+
+    dup_email = client.post(
+        "/api/v1/auth/register",
+        json={
+            "username": "different_user",
+            "email": "CASEUSER@example.com",
+            "password": "StrongPassword123!",
+        },
+    )
+    assert dup_email.status_code == 400
+
+    # Login must work with exact case, lowercase, uppercase, padded spaces, and email
+    for identifier in [
+        "CaseUser_10",
+        "caseuser_10",
+        "CASEUSER_10",
+        "  caseuser_10  ",
+        "caseuser@example.com",
+        "CASEUSER@EXAMPLE.COM",
+    ]:
+        login = client.post(
+            "/api/v1/auth/login",
+            json={"username": identifier, "password": "StrongPassword123!"},
+        )
+        assert login.status_code == 200, f"Login failed for identifier={identifier!r}"
+        assert login.json()["data"]["user"]["username"] == "CaseUser_10"
+
+    # Blank identifier or wrong password must return 401
+    assert client.post("/api/v1/auth/login", json={"username": "   ", "password": "StrongPassword123!"}).status_code == 401
+    assert client.post("/api/v1/auth/login", json={"username": "caseuser_10", "password": "WrongPassword!"}).status_code == 401
+
+    # Inactive user must return 403
+    assert client.post("/api/v1/auth/login", json={"username": "inactive_admin_rbac", "password": "AdminPass123!"}).status_code == 403
+

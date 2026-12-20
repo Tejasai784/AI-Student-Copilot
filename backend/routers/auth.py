@@ -4,6 +4,8 @@ from __future__ import annotations
 from datetime import datetime, timezone, timedelta
 from typing import Optional
 from fastapi import APIRouter, Depends, HTTPException, status, Response, Request
+from sqlalchemy import and_, func, or_
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from backend.config import settings
@@ -29,16 +31,32 @@ router = APIRouter(prefix="/api/v1/auth", tags=["Authentication"])
 
 @router.post("/register", response_model=ApiResponse[UserResponse])
 def register_user(req: UserRegisterRequest, db: Session = Depends(get_db_session)):
-    """Registers a new user account."""
-    existing_user = db.query(User).filter(User.username == req.username.strip()).first()
+    """Registers a new user account with case-insensitive uniqueness checks."""
+    clean_username = req.username.strip()
+    if len(clean_username) < 3:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Username must be at least 3 characters."
+        )
+    clean_email = req.email.strip().lower() if req.email and req.email.strip() else None
+
+    existing_user = (
+        db.query(User)
+        .filter(func.lower(User.username) == clean_username.lower())
+        .first()
+    )
     if existing_user:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail="Username already registered."
         )
 
-    if req.email:
-        existing_email = db.query(User).filter(User.email == req.email.strip().lower()).first()
+    if clean_email:
+        existing_email = (
+            db.query(User)
+            .filter(func.lower(User.email) == clean_email)
+            .first()
+        )
         if existing_email:
             raise HTTPException(
                 status_code=status.HTTP_400_BAD_REQUEST,
@@ -47,29 +65,36 @@ def register_user(req: UserRegisterRequest, db: Session = Depends(get_db_session
 
     hashed_pw = hash_password(req.password)
     user = User(
-        username=req.username.strip(),
-        email=req.email.strip().lower() if req.email else None,
+        username=clean_username,
+        email=clean_email,
         hashed_password=hashed_pw,
-        full_name=req.full_name.strip() if req.full_name else req.username.strip(),
+        full_name=req.full_name.strip() if req.full_name and req.full_name.strip() else clean_username,
         role="student",
         is_active=True,
     )
-    db.add(user)
-    db.flush()
+    try:
+        db.add(user)
+        db.flush()
 
-    # Initialize isolated StudentProfile & StudentSettings persisted in the database
-    db.add(
-        StudentProfile(
-            user_id=user.id,
-            name=user.full_name or user.username,
-            course="B.Tech / Undergraduate",
-            branch="Computer Science",
-            year="1st Year",
-            semester="1st Semester",
+        # Initialize isolated StudentProfile & StudentSettings persisted in the database
+        db.add(
+            StudentProfile(
+                user_id=user.id,
+                name=user.full_name or user.username,
+                course="B.Tech / Undergraduate",
+                branch="Computer Science",
+                year="1st Year",
+                semester="1st Semester",
+            )
         )
-    )
-    db.add(StudentSettings(user_id=user.id))
-    db.commit()
+        db.add(StudentSettings(user_id=user.id))
+        db.commit()
+    except IntegrityError:
+        db.rollback()
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Username or email already registered."
+        )
     db.refresh(user)
 
     return ApiResponse(
@@ -85,12 +110,34 @@ def login_user(
     response: Response,
     db: Session = Depends(get_db_session)
 ):
-    """Authenticates a user and issues access/refresh tokens."""
-    user = db.query(User).filter(User.username == req.username.strip()).first()
+    """Authenticates a user by username (case-insensitive) or email and issues tokens."""
+    identifier = (req.username or "").strip()
+    if not identifier:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Invalid username or password."
+        )
+    norm_identifier = identifier.lower()
+    user = (
+        db.query(User)
+        .filter(
+            or_(
+                func.lower(User.username) == norm_identifier,
+                and_(User.email.isnot(None), func.lower(User.email) == norm_identifier),
+            )
+        )
+        .first()
+    )
     if not user:
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Invalid username or password."
+        )
+
+    if not user.is_active:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Account is inactive."
         )
 
     # If the user has a password set, verify it
@@ -126,14 +173,18 @@ def login_user(
     db.add(rt_record)
     db.commit()
 
+    # Configure cookie attributes for both local HTTP dev and cross-origin HTTPS prod (Vercel -> Render)
+    is_prod = settings.APP_ENV.lower() == "production"
+    cookie_samesite = "none" if is_prod else "lax"
+
     # Set httpOnly cookie for refresh token
     response.set_cookie(
         key="refresh_token",
         value=refresh_token,
         httponly=True,
         max_age=settings.REFRESH_TOKEN_EXPIRE_DAYS * 86400,
-        samesite="lax",
-        secure=False  # True in HTTPS production
+        samesite=cookie_samesite,
+        secure=is_prod
     )
     # Set access token cookie as well for easy client auth
     response.set_cookie(
@@ -141,8 +192,8 @@ def login_user(
         value=access_token,
         httponly=True,
         max_age=settings.ACCESS_TOKEN_EXPIRE_MINUTES * 60,
-        samesite="lax",
-        secure=False
+        samesite=cookie_samesite,
+        secure=is_prod
     )
 
     return ApiResponse(
@@ -190,14 +241,16 @@ def refresh_token(
     if not user or not user.is_active:
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="User inactive or not found.")
 
+    is_prod = settings.APP_ENV.lower() == "production"
+    cookie_samesite = "none" if is_prod else "lax"
     new_access_token = create_access_token({"sub": user.username, "user_id": user.id, "role": user.role})
     response.set_cookie(
         key="access_token",
         value=new_access_token,
         httponly=True,
         max_age=settings.ACCESS_TOKEN_EXPIRE_MINUTES * 60,
-        samesite="lax",
-        secure=False
+        samesite=cookie_samesite,
+        secure=is_prod
     )
 
     return ApiResponse(
@@ -226,8 +279,10 @@ def logout_user(
             rt_record.revoked = True
             db.commit()
 
-    response.delete_cookie("access_token")
-    response.delete_cookie("refresh_token")
+    is_prod = settings.APP_ENV.lower() == "production"
+    cookie_samesite = "none" if is_prod else "lax"
+    response.delete_cookie("access_token", samesite=cookie_samesite, secure=is_prod)
+    response.delete_cookie("refresh_token", samesite=cookie_samesite, secure=is_prod)
     return ApiResponse(success=True, data=None, message="Logged out successfully.")
 
 

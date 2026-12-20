@@ -98,6 +98,12 @@ def init_db() -> None:
         Base.metadata.create_all(bind=engine)
         _ensure_additive_columns()
         logger.info(f"Database tables initialized successfully ({get_database_engine_label()}).")
+        if IS_SQLITE and settings.APP_ENV.lower() == "production":
+            logger.warning(
+                "Running SQLite in production! On ephemeral hosting (e.g. Render free tier), "
+                "registered users and data will be wiped on restart or redeploy. "
+                "Set DATABASE_URL to a persistent PostgreSQL database."
+            )
 
         # Ensure default student user exists to satisfy foreign key constraints
         from database.crud import ensure_default_user

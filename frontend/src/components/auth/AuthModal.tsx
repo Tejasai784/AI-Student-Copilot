@@ -23,12 +23,21 @@ export const AuthModal: React.FC<AuthModalProps> = ({ open, onClose, onAuthentic
     e.preventDefault();
     setErrorMsg(null);
 
-    if (username.trim().length < 3) {
+    const trimmedIdentifier = username.trim();
+    if (mode === 'register' && trimmedIdentifier.length < 3) {
       setErrorMsg('Username must be at least 3 characters.');
       return;
     }
-    if (password.length < 6) {
+    if (mode === 'login' && !trimmedIdentifier) {
+      setErrorMsg('Please enter your username or email.');
+      return;
+    }
+    if (mode === 'register' && password.length < 6) {
       setErrorMsg('Password must be at least 6 characters.');
+      return;
+    }
+    if (!password) {
+      setErrorMsg('Please enter your password.');
       return;
     }
 
@@ -36,13 +45,13 @@ export const AuthModal: React.FC<AuthModalProps> = ({ open, onClose, onAuthentic
       setSubmitting(true);
       if (mode === 'register') {
         await api.registerAccount({
-          username: username.trim(),
+          username: trimmedIdentifier,
           password,
-          full_name: fullName.trim() || username.trim(),
-          email: email.trim() || undefined,
+          full_name: fullName.trim() || trimmedIdentifier,
+          email: email.trim().toLowerCase() || undefined,
         });
       }
-      await api.loginAccount(username.trim(), password);
+      await api.loginAccount(trimmedIdentifier, password);
       onAuthenticated();
       onClose();
     } catch (err: any) {
@@ -115,12 +124,22 @@ export const AuthModal: React.FC<AuthModalProps> = ({ open, onClose, onAuthentic
 
         <form onSubmit={handleSubmit} className="space-y-3.5 text-xs">
           <div>
-            <label className="block font-semibold text-ink mb-1">Username *</label>
+            <label className="block font-semibold text-ink mb-1">
+              {mode === 'register' ? 'Username *' : 'Username or Email *'}
+            </label>
             <input
               type="text"
               value={username}
               onChange={(e) => setUsername(e.target.value)}
-              placeholder="e.g. teja_cs01"
+              placeholder={
+                mode === 'register'
+                  ? 'e.g. Tejasai_10'
+                  : 'e.g. Tejasai_10 or student@university.edu'
+              }
+              autoCapitalize="none"
+              autoCorrect="off"
+              spellCheck={false}
+              autoComplete="username"
               className="w-full px-3 py-2 rounded-lg border border-border bg-canvas text-ink focus:outline-none focus:border-focus"
               required
             />
@@ -135,6 +154,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({ open, onClose, onAuthentic
                   value={fullName}
                   onChange={(e) => setFullName(e.target.value)}
                   placeholder="e.g. Teja Sai"
+                  autoComplete="name"
                   className="w-full px-3 py-2 rounded-lg border border-border bg-canvas text-ink focus:outline-none focus:border-focus"
                 />
               </div>
@@ -145,6 +165,9 @@ export const AuthModal: React.FC<AuthModalProps> = ({ open, onClose, onAuthentic
                   value={email}
                   onChange={(e) => setEmail(e.target.value)}
                   placeholder="student@university.edu"
+                  autoCapitalize="none"
+                  autoCorrect="off"
+                  autoComplete="email"
                   className="w-full px-3 py-2 rounded-lg border border-border bg-canvas text-ink focus:outline-none focus:border-focus"
                 />
               </div>
@@ -158,6 +181,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({ open, onClose, onAuthentic
               value={password}
               onChange={(e) => setPassword(e.target.value)}
               placeholder="Minimum 6 characters"
+              autoComplete={mode === 'register' ? 'new-password' : 'current-password'}
               className="w-full px-3 py-2 rounded-lg border border-border bg-canvas text-ink focus:outline-none focus:border-focus"
               required
             />
