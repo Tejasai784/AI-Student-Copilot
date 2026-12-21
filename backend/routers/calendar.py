@@ -53,6 +53,26 @@ WEEKDAY_SHORT_MAP = {
     "sat": "Saturday",
 }
 _TIME_RE = re.compile(r"^([01]?\d|2[0-3]):([0-5]\d)$")
+_PHONE_RE = re.compile(r"\(\s*\+?\d[\d\s\-]{7,}\s*\)|\b\+?\d{10,13}\b")
+
+
+def _normalize_college_time_pair(start_t: str, end_t: str) -> tuple[str, str]:
+    """Converts unlabeled afternoon 12-hour college slots (01:00–06:59) to 24-hour PM."""
+    sh, sm = map(int, start_t.split(":"))
+    eh, em = map(int, end_t.split(":"))
+    if 1 <= sh <= 6:
+        sh += 12
+    if 1 <= eh <= 6:
+        eh += 12
+    return f"{sh:02d}:{sm:02d}", f"{eh:02d}:{em:02d}"
+
+
+def _clean_faculty_name(raw: Any) -> Optional[str]:
+    """Strips embedded phone numbers from extracted faculty labels for privacy."""
+    cleaned = _PHONE_RE.sub("", str(raw or ""))
+    cleaned = re.sub(r"\s*,\s*,+", ", ", cleaned)
+    cleaned = re.sub(r"\s{2,}", " ", cleaned).strip(" ,;-")
+    return cleaned[:120] or None
 
 
 def _scope_user(query, column, user_id: int):
@@ -668,13 +688,26 @@ async def import_timetable_file(
         )
 
     prompt = (
-        "Extract every class period from this college section timetable. "
-        "Return ONLY a valid JSON array (no markdown commentary) where each object has:\n"
+        "Extract every class period (Monday through Saturday) from this college section timetable image/document.\n"
+        "Return ONLY a valid JSON array (no markdown fences or commentary). Each object must have:\n"
         '{"day_of_week": "Monday"|"Tuesday"|"Wednesday"|"Thursday"|"Friday"|"Saturday", '
         '"period_number": integer (1-12), "start_time": "HH:MM" (24-hour), "end_time": "HH:MM" (24-hour), '
         '"subject_name": string, "subject_code": string, "faculty": string, "room": string, '
-        '"slot_type": "LECTURE"|"LAB"|"TUTORIAL"|"BREAK"}\n'
-        "Read row/column headers carefully. Convert 12-hour times (like 1:30 PM) to 24-hour format (13:30)."
+        '"slot_type": "LECTURE"|"LAB"|"TUTORIAL"|"BREAK"}\n\n'
+        "CRITICAL RULES FOR GRID TIMETABLES:\n"
+        "1. Respect MERGED CELLS by tracing vertical borders strictly up to the time-header row: "
+        "if a cell spans two or more header columns (e.g. from the left edge of 08:15-9:00 to the right edge of 9:00-9:45 = 08:15 to 09:45; "
+        "or 10:00-10:45 + 10:45-11:30 = 10:00 to 11:30; or 10:00 through 12:15 = 10:00 to 12:15; or 01:30 through 03:00 = 13:30 to 15:00), "
+        "emit ONE entry with the exact merged start_time and end_time. "
+        "Pay special attention to the exact divider between 10:45-11:30 and 11:30-12:15 on every day row. "
+        "If a right-most column (like Self-Learning/Projects) is merged vertically across all days, emit one entry per day.\n"
+        "2. Unlabeled afternoon hours 01:00–06:59 are PM — ALWAYS convert to 24-hour time "
+        "(e.g. 12:15-01:30 -> 12:15 to 13:30, 01:30-02:15 -> 13:30 to 14:15, 02:15-03:00 -> 14:15 to 15:00, 03:00-03:45 -> 15:00 to 15:45, 03:45-04:30 -> 15:45 to 16:30).\n"
+        "3. Map type suffixes accurately: (L) = LECTURE, (T) = TUTORIAL, (P) = LAB, BREAK/LUNCH = BREAK.\n"
+        "4. If a course legend / assigned faculty table appears below the grid, expand abbreviations (e.g. COA, DAA, WT, OS, ML, ST, AWS, DTEO) "
+        "to their full course names and attach the matching faculty NAME(S). Keep the short code in subject_code. "
+        "NEVER include phone numbers in faculty.\n"
+        "5. Include rooms (e.g. N318, N316, N317) cleanly without the word 'Room:'."
     )
     if extracted_text.strip():
         prompt += f"\n\nDOCUMENT TEXT:\n{extracted_text}"
@@ -683,9 +716,9 @@ async def import_timetable_file(
     kwargs: Dict[str, Any] = {"media_parts": media_parts} if media_parts else {}
     ai_text, provider, _, is_fallback = mgr.generate_text_with_resilience(
         prompt=prompt,
-        system_instruction="You extract structured college timetable JSON arrays accurately from images and documents.",
+        system_instruction="You extract structured college timetable JSON arrays accurately from complex merged-cell grids and faculty legends.",
         temperature=0.0,
-        max_tokens=4000,
+        max_tokens=6000,
         **kwargs,
     )
     if is_fallback or provider == "Offline":
@@ -707,15 +740,26 @@ async def import_timetable_file(
     for item in items[:200]:
         try:
             day = _normalize_day(str(item.get("day_of_week") or ""))
-            start_t = _normalize_time(str(item.get("start_time") or ""), "start_time")
-            end_t = _normalize_time(str(item.get("end_time") or ""), "end_time")
+            raw_start = _normalize_time(str(item.get("start_time") or ""), "start_time")
+            raw_end = _normalize_time(str(item.get("end_time") or ""), "end_time")
+            start_t, end_t = _normalize_college_time_pair(raw_start, raw_end)
             subject_name = str(item.get("subject_name") or "").strip()
             if not subject_name or end_t <= start_t:
                 skipped += 1
                 continue
             p_num = max(1, min(12, int(item.get("period_number") or 1)))
             raw_type = str(item.get("slot_type") or "LECTURE").strip().upper()
-            slot_type = raw_type if raw_type in ALLOWED_SLOT_TYPES else "LECTURE"
+            if raw_type == "P":
+                slot_type = "LAB"
+            elif raw_type == "T":
+                slot_type = "TUTORIAL"
+            elif raw_type == "L":
+                slot_type = "LECTURE"
+            else:
+                slot_type = raw_type if raw_type in ALLOWED_SLOT_TYPES else "LECTURE"
+            room_val = re.sub(r"^room\s*:\s*", "", str(item.get("room") or "").strip(), flags=re.IGNORECASE)
+            if room_val.upper() in {"N/A", "NA", "NONE", "-", "--", "NULL"}:
+                room_val = ""
             created_slots.append(
                 TimetableSlot(
                     user_id=user.id,
@@ -727,8 +771,8 @@ async def import_timetable_file(
                     end_time=end_t,
                     subject_name=subject_name[:150],
                     subject_code=str(item.get("subject_code") or "").strip()[:40] or None,
-                    faculty=str(item.get("faculty") or "").strip()[:120] or None,
-                    room=str(item.get("room") or "").strip()[:80] or None,
+                    faculty=_clean_faculty_name(item.get("faculty")),
+                    room=room_val[:80] or None,
                     slot_type=slot_type,
                 )
             )

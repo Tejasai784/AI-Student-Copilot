@@ -291,3 +291,40 @@ def test_calendar_and_timetable_file_import_csv_and_png(cal_client, monkeypatch)
     )
     assert bad_res.status_code == 400
 
+
+def test_timetable_pm_conversion_room_cleanup_and_phone_stripping(cal_client, monkeypatch):
+    import backend.routers.calendar as cal_router
+
+    hdr_a = {"Authorization": f"Bearer {create_access_token({'sub': 'vignan_student_a'})}"}
+    png_bytes = b"\x89PNG\r\n\x1a\n" + b"\x00" * 32
+    monkeypatch.setattr(
+        cal_router.AIProviderManager,
+        "generate_text_with_resilience",
+        lambda self, **kwargs: (
+            '[{"day_of_week":"Monday","period_number":3,"start_time":"12:15","end_time":"01:30",'
+            '"subject_name":"BREAK","subject_code":"","faculty":"","room":"","slot_type":"BREAK"},'
+            '{"day_of_week":"Monday","period_number":4,"start_time":"01:30","end_time":"03:00",'
+            '"subject_name":"Statistical Foundation (P)","subject_code":"ST","faculty":"Dr. Faculty (9999999999)",'
+            '"room":"Room: N318","slot_type":"P"}]',
+            "Gemini",
+            "mock",
+            False,
+        ),
+    )
+    res = cal_client.post(
+        "/api/v1/calendar/timetable/import-file",
+        headers=hdr_a,
+        data={"semester": "Current Semester", "section": "II-14", "replace_section": "true"},
+        files={"file": ("ii14.png", png_bytes, "image/png")},
+    )
+    assert res.status_code == 200
+    assert res.json()["data"]["imported_count"] == 2
+
+    slots = cal_client.get("/api/v1/calendar/timetable", headers=hdr_a, params={"section": "II-14"}).json()["data"]
+    assert slots[0]["start_time"] == "12:15" and slots[0]["end_time"] == "13:30"
+    assert slots[1]["start_time"] == "13:30" and slots[1]["end_time"] == "15:00"
+    assert slots[1]["slot_type"] == "LAB"
+    assert slots[1]["room"] == "N318"
+    assert "9999999999" not in (slots[1]["faculty"] or "")
+
+
