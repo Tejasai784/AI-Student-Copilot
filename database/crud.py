@@ -817,6 +817,8 @@ def ensure_default_user(db: Session) -> User:
         )
         db.add(user)
         db.flush()
+        from database.database import sync_users_sequence
+        sync_users_sequence(db)
         logger.info(f"Seeded default student user: id={user.id}, username='{user.username}'.")
         return user
     except Exception as e:

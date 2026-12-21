@@ -9,8 +9,8 @@ from backend.logging_config import logger
 
 
 def normalize_database_url(raw_url: str) -> str:
-    """Normalizes PostgreSQL connection strings (e.g. Render/Heroku postgres://) to SQLAlchemy + psycopg."""
-    url = (raw_url or "").strip()
+    """Normalizes PostgreSQL connection strings (e.g. Render/Neon/Supabase postgres://) to SQLAlchemy + psycopg."""
+    url = (raw_url or "").strip().strip("'\"")
     if url.startswith("postgres://"):
         url = "postgresql://" + url[len("postgres://"):]
     if url.startswith("postgresql://") and "+" not in url.split("://", 1)[0]:
@@ -19,6 +19,44 @@ def normalize_database_url(raw_url: str) -> str:
         elif importlib.util.find_spec("psycopg2") is not None:
             url = "postgresql+psycopg2://" + url[len("postgresql://"):]
     return url
+
+
+def build_engine_kwargs(database_url: str) -> dict:
+    """Builds SQLAlchemy create_engine kwargs tuned for SQLite or managed/pooled PostgreSQL."""
+    is_sqlite = database_url.startswith("sqlite")
+    is_memory_sqlite = is_sqlite and ":memory:" in database_url
+    kwargs = {"echo": False, "pool_pre_ping": True}
+    if is_sqlite:
+        kwargs["connect_args"] = {"check_same_thread": False, "timeout": 30}
+        kwargs["poolclass"] = StaticPool if is_memory_sqlite else NullPool
+    else:
+        kwargs["pool_size"] = 5
+        kwargs["max_overflow"] = 10
+        kwargs["pool_recycle"] = 300
+        # Disable psycopg3 client-side auto-prepared statements for PgBouncer transaction poolers (Neon/Supabase)
+        if database_url.startswith("postgresql+psycopg://"):
+            kwargs["connect_args"] = {"prepare_threshold": None}
+    return kwargs
+
+
+def sync_users_sequence(db: Session) -> None:
+    """Advances PostgreSQL users.id serial/identity sequence past MAX(id) after explicit id=1 seeding."""
+    bind = db.get_bind() if hasattr(db, "get_bind") else getattr(db, "bind", None)
+    dialect = getattr(bind, "dialect", None)
+    if getattr(dialect, "name", "") != "postgresql":
+        return
+    try:
+        db.execute(
+            text(
+                "SELECT setval("
+                "pg_get_serial_sequence('users', 'id'), "
+                "COALESCE((SELECT MAX(id) FROM users), 1), "
+                "true"
+                ") WHERE pg_get_serial_sequence('users', 'id') IS NOT NULL"
+            )
+        )
+    except Exception as exc:
+        logger.warning(f"PostgreSQL users sequence sync skipped: {exc}")
 
 
 RESOLVED_DATABASE_URL = normalize_database_url(settings.DATABASE_URL)
@@ -36,15 +74,7 @@ def get_database_engine_label() -> str:
 
 
 # Engine configuration tuned per dialect for concurrency & reliability
-engine_kwargs = {"echo": False, "pool_pre_ping": True}
-if IS_SQLITE:
-    engine_kwargs["connect_args"] = {"check_same_thread": False, "timeout": 30}
-    engine_kwargs["poolclass"] = StaticPool if IS_MEMORY_SQLITE else NullPool
-else:
-    engine_kwargs["pool_size"] = 10
-    engine_kwargs["max_overflow"] = 20
-    engine_kwargs["pool_recycle"] = 1800
-
+engine_kwargs = build_engine_kwargs(RESOLVED_DATABASE_URL)
 engine = create_engine(RESOLVED_DATABASE_URL, **engine_kwargs)
 
 # Configure SQLite PRAGMAs (WAL + busy_timeout + foreign keys) on every connection
@@ -109,6 +139,7 @@ def init_db() -> None:
         from database.crud import ensure_default_user
         with get_db() as db:
             ensure_default_user(db)
+            sync_users_sequence(db)
     except Exception as e:
         logger.error(f"Failed to initialize database: {e}", exc_info=True)
         raise

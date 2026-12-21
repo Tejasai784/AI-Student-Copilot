@@ -71,9 +71,16 @@ def isolated_client(tmp_path):
 
 
 def test_database_url_normalization_and_engine_labels():
+    from database.database import build_engine_kwargs, sync_users_sequence
+    from unittest.mock import MagicMock
+
     assert (
         normalize_database_url("postgres://user:pass@db.example.com:5432/asip")
         == "postgresql+psycopg://user:pass@db.example.com:5432/asip"
+    )
+    assert (
+        normalize_database_url('"postgresql://user:pass@ep-demo.aws.neon.tech/neondb?sslmode=require"')
+        == "postgresql+psycopg://user:pass@ep-demo.aws.neon.tech/neondb?sslmode=require"
     )
     assert (
         normalize_database_url("postgresql://user:pass@db.example.com:5432/asip")
@@ -83,6 +90,24 @@ def test_database_url_normalization_and_engine_labels():
         normalize_database_url("postgresql+psycopg://user:pass@db.example.com:5432/asip")
         == "postgresql+psycopg://user:pass@db.example.com:5432/asip"
     )
+    pg_kwargs = build_engine_kwargs("postgresql+psycopg://user:pass@ep-demo-pooler.neon.tech/neondb?sslmode=require")
+    assert pg_kwargs["pool_pre_ping"] is True
+    assert pg_kwargs["pool_size"] == 5
+    assert pg_kwargs["pool_recycle"] == 300
+    assert pg_kwargs["connect_args"] == {"prepare_threshold": None}
+
+    # Verify sync_users_sequence executes setval on PostgreSQL and is a no-op on SQLite
+    pg_db = MagicMock()
+    pg_db.get_bind.return_value.dialect.name = "postgresql"
+    sync_users_sequence(pg_db)
+    assert pg_db.execute.call_count == 1
+    assert "pg_get_serial_sequence" in str(pg_db.execute.call_args[0][0])
+
+    sqlite_db = MagicMock()
+    sqlite_db.get_bind.return_value.dialect.name = "sqlite"
+    sync_users_sequence(sqlite_db)
+    assert sqlite_db.execute.call_count == 0
+
     label = get_database_engine_label()
     assert label in {"SQLite 3 (WAL mode)", "PostgreSQL (Pooled)", "SQL Relational Engine"}
 
