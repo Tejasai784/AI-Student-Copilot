@@ -151,15 +151,16 @@ export const CalendarView: React.FC = () => {
   const [slError, setSlError] = useState<string | null>(null);
   const [slSaving, setSlSaving] = useState(false);
 
-  // CSV import modal state
-  const [csvModalOpen, setCsvModalOpen] = useState(false);
-  const [csvText, setCsvText] = useState('');
-  const [csvSection, setCsvSection] = useState('CSE-A');
-  const [csvSemester, setCsvSemester] = useState('Current Semester');
-  const [csvReplace, setCsvReplace] = useState(false);
-  const [csvFeedback, setCsvFeedback] = useState<string | null>(null);
-  const [csvError, setCsvError] = useState<string | null>(null);
-  const [csvImporting, setCsvImporting] = useState(false);
+  // File / Image import modal state (works for both Calendar & Timetable)
+  const [uploadModalOpen, setUploadModalOpen] = useState(false);
+  const [uploadTarget, setUploadTarget] = useState<'calendar' | 'timetable'>('calendar');
+  const [uploadFile, setUploadFile] = useState<File | null>(null);
+  const [uploadSemester, setUploadSemester] = useState('Current Semester');
+  const [uploadSection, setUploadSection] = useState('CSE-A');
+  const [uploadReplace, setUploadReplace] = useState(false);
+  const [uploadFeedback, setUploadFeedback] = useState<string | null>(null);
+  const [uploadError, setUploadError] = useState<string | null>(null);
+  const [uploading, setUploading] = useState(false);
 
   // Export notice
   const [notice, setNotice] = useState<string | null>(null);
@@ -411,36 +412,54 @@ export const CalendarView: React.FC = () => {
     }
   };
 
-  const handleImportCsv = async (e: React.FormEvent) => {
+  const openUploadModal = (target: 'calendar' | 'timetable') => {
+    setUploadTarget(target);
+    setUploadFile(null);
+    setUploadSemester(
+      semesterFilter !== 'ALL' ? semesterFilter : semesters[0] || 'Current Semester'
+    );
+    setUploadSection(effectiveSection !== 'ALL' ? effectiveSection : 'CSE-A');
+    setUploadReplace(false);
+    setUploadFeedback(null);
+    setUploadError(null);
+    setUploadModalOpen(true);
+  };
+
+  const handleImportFile = async (e: React.FormEvent) => {
     e.preventDefault();
-    setCsvError(null);
-    setCsvFeedback(null);
-    if (!csvText.trim()) {
-      setCsvError('Paste CSV rows or load a file first.');
+    setUploadError(null);
+    setUploadFeedback(null);
+    if (!uploadFile) {
+      setUploadError('Please choose a PDF, CSV, document, or image file.');
       return;
     }
     try {
-      setCsvImporting(true);
-      const res = await api.importTimetableCsv({
-        csv_text: csvText,
-        default_semester: csvSemester.trim() || 'Current Semester',
-        default_section: csvSection.trim() || 'CSE-A',
-        replace_section: csvReplace,
-      });
-      setSelectedSection(csvSection.trim() || 'CSE-A');
-      setCsvFeedback(
-        `Imported ${res.imported_count} periods${
-          res.skipped_count ? ` (${res.skipped_count} skipped)` : ''
-        }.`
-      );
-      invalidateAll();
-      if (res.skipped_count === 0) {
-        setTimeout(() => setCsvModalOpen(false), 700);
+      setUploading(true);
+      if (uploadTarget === 'calendar') {
+        const res = await api.importCalendarFile(uploadFile, {
+          semester: uploadSemester.trim() || 'Current Semester',
+          replace_semester: uploadReplace,
+        });
+        setUploadFeedback(
+          `Imported ${res.imported_count} event${res.imported_count === 1 ? '' : 's'} from ${res.filename}.`
+        );
+      } else {
+        const res = await api.importTimetableFile(uploadFile, {
+          semester: uploadSemester.trim() || 'Current Semester',
+          section: uploadSection.trim() || 'CSE-A',
+          replace_section: uploadReplace,
+        });
+        setSelectedSection(uploadSection.trim() || 'CSE-A');
+        setUploadFeedback(
+          `Imported ${res.imported_count} period${res.imported_count === 1 ? '' : 's'} from ${res.filename}.`
+        );
       }
+      invalidateAll();
+      setTimeout(() => setUploadModalOpen(false), 750);
     } catch (err: any) {
-      setCsvError(err?.message || 'CSV import failed.');
+      setUploadError(err?.message || 'File import failed.');
     } finally {
-      setCsvImporting(false);
+      setUploading(false);
     }
   };
 
@@ -449,7 +468,7 @@ export const CalendarView: React.FC = () => {
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = url;
-    a.download = 'vignan-section-timetable-sample.csv';
+    a.download = 'section-timetable-sample.csv';
     document.body.appendChild(a);
     a.click();
     a.remove();
@@ -474,13 +493,22 @@ export const CalendarView: React.FC = () => {
       <div className="max-w-[1380px] mx-auto space-y-5">
         <div data-gsap="hero">
           <PageHeader
-            eyebrow="Semester Planner · Vignan University Friendly"
+            eyebrow="Semester Planner"
             title="Academic Calendar & Section Timetable"
-            description="Track your current semester dates, exams, holidays, and daily section classes — with .ics export and CSV timetable import."
+            description="Upload your semester calendar or timetable (PDF, CSV, DOCX, TXT, PNG/JPG) — or add entries manually."
             action={
               <div className="flex flex-wrap items-center gap-2">
                 {activeTab === 'calendar' ? (
                   <>
+                    <Button
+                      type="button"
+                      variant="outline"
+                      size="sm"
+                      onClick={() => openUploadModal('calendar')}
+                    >
+                      <Upload size={13} />
+                      <span>Upload File / Image</span>
+                    </Button>
                     <Button type="button" variant="outline" size="sm" onClick={() => void handleExportIcs()}>
                       <Download size={13} />
                       <span>Export .ICS</span>
@@ -496,14 +524,10 @@ export const CalendarView: React.FC = () => {
                       type="button"
                       variant="outline"
                       size="sm"
-                      onClick={() => {
-                        setCsvFeedback(null);
-                        setCsvError(null);
-                        setCsvModalOpen(true);
-                      }}
+                      onClick={() => openUploadModal('timetable')}
                     >
                       <Upload size={13} />
-                      <span>Import CSV</span>
+                      <span>Upload File / Image</span>
                     </Button>
                     <Button type="button" size="sm" onClick={openNewSlot}>
                       <Plus size={14} />
@@ -817,8 +841,8 @@ export const CalendarView: React.FC = () => {
                     </>
                   ) : (
                     <p className="text-xs text-ink-muted">
-                      Add your official Vignan University Mid-1, Mid-2, Lab, or Semester Final dates
-                      to see live countdowns here.
+                      Add or upload your Mid-1, Mid-2, Lab, or Semester Final dates to see live
+                      countdowns here.
                     </p>
                   )}
                 </Card>
@@ -924,8 +948,8 @@ export const CalendarView: React.FC = () => {
                     ) : (
                       <div className="rounded-xl border border-dashed border-border p-5 text-center space-y-2">
                         <p className="text-xs text-ink-muted">
-                          No semester dates added yet. Add your Vignan academic calendar events to
-                          get started.
+                          No semester dates added yet. Upload a PDF, CSV, or image, or add events
+                          manually.
                         </p>
                         <Button type="button" size="sm" onClick={() => openNewEvent()}>
                           <Plus size={12} />
@@ -972,18 +996,18 @@ export const CalendarView: React.FC = () => {
                   No Section Timetable Added Yet
                 </h3>
                 <p className="text-xs text-ink-muted">
-                  Add periods for your section (e.g. CSE-A, IT-B, AI-ML A) manually, or import a
-                  CSV shared by your class representative.
+                  Upload your section timetable as PNG, JPG, PDF, CSV, DOCX, or TXT — or add
+                  periods manually.
                 </p>
               </div>
               <div className="flex flex-wrap items-center justify-center gap-2">
-                <Button type="button" onClick={openNewSlot}>
-                  <Plus size={14} />
-                  <span>Add First Period</span>
-                </Button>
-                <Button type="button" variant="outline" onClick={() => setCsvModalOpen(true)}>
+                <Button type="button" onClick={() => openUploadModal('timetable')}>
                   <Upload size={14} />
-                  <span>Import CSV</span>
+                  <span>Upload File / Image</span>
+                </Button>
+                <Button type="button" variant="outline" onClick={openNewSlot}>
+                  <Plus size={14} />
+                  <span>Add Period</span>
                 </Button>
                 <Button type="button" variant="ghost" onClick={handleDownloadSampleCsv}>
                   <Download size={14} />
@@ -1181,7 +1205,7 @@ export const CalendarView: React.FC = () => {
               </Dialog.Close>
             </div>
             <Dialog.Description className="text-xs text-ink-muted">
-              Enter dates directly from your official Vignan University semester academic calendar.
+              Enter dates from your semester academic calendar.
             </Dialog.Description>
             {evError && (
               <div className="rounded-xl border border-weak/30 bg-weak/10 px-3 py-2 text-xs text-weak">
@@ -1365,14 +1389,16 @@ export const CalendarView: React.FC = () => {
         </Dialog.Portal>
       </Dialog.Root>
 
-      {/* CSV Import Dialog */}
-      <Dialog.Root open={csvModalOpen} onOpenChange={setCsvModalOpen}>
+      {/* Upload File / Image Dialog (PDF, CSV, DOCX, TXT, PNG, JPG, WEBP, GIF) */}
+      <Dialog.Root open={uploadModalOpen} onOpenChange={setUploadModalOpen}>
         <Dialog.Portal>
           <Dialog.Overlay className="fixed inset-0 z-50 bg-black/55 backdrop-blur-sm" />
-          <Dialog.Content className="fixed left-1/2 top-1/2 z-50 w-[92vw] max-w-lg -translate-x-1/2 -translate-y-1/2 rounded-3xl border border-border bg-surface p-6 shadow-2xl space-y-4 focus:outline-none">
+          <Dialog.Content className="fixed left-1/2 top-1/2 z-50 w-[92vw] max-w-md -translate-x-1/2 -translate-y-1/2 rounded-3xl border border-border bg-surface p-6 shadow-2xl space-y-4 focus:outline-none">
             <div className="flex items-center justify-between">
               <Dialog.Title className="font-heading font-bold text-base text-ink">
-                Import Section Timetable (CSV)
+                {uploadTarget === 'calendar'
+                  ? 'Upload Academic Calendar'
+                  : 'Upload Section Timetable'}
               </Dialog.Title>
               <Dialog.Close asChild>
                 <Button type="button" variant="ghost" size="icon" aria-label="Close">
@@ -1381,57 +1407,85 @@ export const CalendarView: React.FC = () => {
               </Dialog.Close>
             </div>
             <Dialog.Description className="text-xs text-ink-muted">
-              Paste CSV rows or load a file from your class representative. Times must be 24-hour HH:MM.
+              Supports PDF, CSV, DOCX, TXT, MD, PNG, JPG, WEBP, and GIF.
             </Dialog.Description>
-            {csvError && (
+            {uploadError && (
               <div className="rounded-xl border border-weak/30 bg-weak/10 px-3 py-2 text-xs text-weak">
-                {csvError}
+                {uploadError}
               </div>
             )}
-            {csvFeedback && (
+            {uploadFeedback && (
               <div className="rounded-xl border border-good/30 bg-good/10 px-3 py-2 text-xs text-good">
-                {csvFeedback}
+                {uploadFeedback}
               </div>
             )}
-            <form onSubmit={handleImportCsv} className="space-y-3 text-xs">
-              <div className="grid grid-cols-2 gap-3">
+            <form onSubmit={handleImportFile} className="space-y-3 text-xs">
+              <div className={uploadTarget === 'timetable' ? 'grid grid-cols-2 gap-3' : ''}>
                 <div>
-                  <label className="block font-semibold text-ink mb-1">Default Section</label>
-                  <Input value={csvSection} onChange={(e) => setCsvSection(e.target.value)} />
+                  <label className="block font-semibold text-ink mb-1">Semester *</label>
+                  <Input
+                    value={uploadSemester}
+                    onChange={(e) => setUploadSemester(e.target.value)}
+                    placeholder="e.g. III-I Sem"
+                    required
+                  />
                 </div>
-                <div>
-                  <label className="block font-semibold text-ink mb-1">Default Semester</label>
-                  <Input value={csvSemester} onChange={(e) => setCsvSemester(e.target.value)} />
-                </div>
+                {uploadTarget === 'timetable' && (
+                  <div>
+                    <label className="block font-semibold text-ink mb-1">Section *</label>
+                    <Input
+                      value={uploadSection}
+                      onChange={(e) => setUploadSection(e.target.value)}
+                      placeholder="e.g. CSE-A"
+                      required
+                    />
+                  </div>
+                )}
               </div>
+
+              <div>
+                <label className="block font-semibold text-ink mb-1">Select File or Image *</label>
+                <input
+                  type="file"
+                  accept=".pdf,.csv,.txt,.md,.docx,.png,.jpg,.jpeg,.webp,.gif"
+                  onChange={(e) => setUploadFile(e.target.files?.[0] || null)}
+                  className="w-full rounded-xl border border-border bg-canvas/70 p-2.5 text-xs text-ink file:mr-3 file:rounded-lg file:border-0 file:bg-focus file:px-3 file:py-1 file:text-[11px] file:font-semibold file:text-white hover:file:bg-focus-hover"
+                  required
+                />
+                {uploadFile && (
+                  <p className="mt-1 text-[10px] font-mono text-ink-muted truncate">
+                    Selected: {uploadFile.name} ({(uploadFile.size / 1024).toFixed(1)} KB)
+                  </p>
+                )}
+              </div>
+
               <div className="flex items-center justify-between">
-                <Button type="button" variant="outline" size="sm" onClick={handleDownloadSampleCsv}>
-                  <Download size={12} />
-                  <span>Download Sample CSV</span>
-                </Button>
                 <label className="inline-flex items-center gap-1.5 text-[11px] text-ink-muted cursor-pointer">
                   <input
                     type="checkbox"
-                    checked={csvReplace}
-                    onChange={(e) => setCsvReplace(e.target.checked)}
+                    checked={uploadReplace}
+                    onChange={(e) => setUploadReplace(e.target.checked)}
                     className="rounded border-border"
                   />
-                  <span>Replace existing section</span>
+                  <span>
+                    {uploadTarget === 'calendar'
+                      ? 'Replace existing semester events'
+                      : 'Replace existing section'}
+                  </span>
                 </label>
+                {uploadTarget === 'timetable' && (
+                  <Button type="button" variant="link" size="sm" onClick={handleDownloadSampleCsv}>
+                    Sample CSV
+                  </Button>
+                )}
               </div>
-              <textarea
-                value={csvText}
-                onChange={(e) => setCsvText(e.target.value)}
-                rows={7}
-                placeholder={SAMPLE_CSV}
-                className="w-full rounded-xl border border-border bg-canvas/70 p-3 font-mono text-[11px] text-ink focus:outline-none focus:border-focus"
-              />
-              <div className="flex justify-end gap-2">
-                <Button type="button" variant="outline" onClick={() => setCsvModalOpen(false)}>
+
+              <div className="flex justify-end gap-2 pt-2">
+                <Button type="button" variant="outline" onClick={() => setUploadModalOpen(false)}>
                   Cancel
                 </Button>
-                <Button type="submit" disabled={csvImporting}>
-                  {csvImporting ? 'Importing...' : 'Import Periods'}
+                <Button type="submit" disabled={uploading}>
+                  {uploading ? 'Extracting...' : 'Upload & Import'}
                 </Button>
               </div>
             </form>

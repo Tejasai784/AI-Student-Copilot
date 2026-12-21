@@ -224,3 +224,70 @@ def test_pwa_manifest_and_service_worker_assets():
 
     sw_code = sw_path.read_text(encoding="utf-8")
     assert "/api/" in sw_code  # Must exclude /api/ from caching
+
+
+def test_calendar_and_timetable_file_import_csv_and_png(cal_client, monkeypatch):
+    import backend.routers.calendar as cal_router
+
+    hdr_a = {"Authorization": f"Bearer {create_access_token({'sub': 'vignan_student_a'})}"}
+
+    # 1. Deterministic CSV upload for calendar events
+    ev_csv = (
+        "title,event_type,start_date,end_date,notes\n"
+        "Semester Start,CLASSWORK,2027-01-05,2027-01-05,Opening day\n"
+        "Mid-1 Exam,EXAM,2027-02-10,2027-02-12,Units 1-2\n"
+    ).encode("utf-8")
+    res_ev = cal_client.post(
+        "/api/v1/calendar/events/import-file",
+        headers=hdr_a,
+        data={"semester": "III-I Sem", "replace_semester": "true"},
+        files={"file": ("calendar.csv", ev_csv, "text/csv")},
+    )
+    assert res_ev.status_code == 200
+    assert res_ev.json()["data"]["imported_count"] == 2
+
+    # 2. Deterministic CSV upload for timetable
+    tt_csv = (
+        "day_of_week,period_number,start_time,end_time,subject_name,room,slot_type\n"
+        "Mon,1,09:00,09:50,OS,A-101,LECTURE\n"
+    ).encode("utf-8")
+    res_tt = cal_client.post(
+        "/api/v1/calendar/timetable/import-file",
+        headers=hdr_a,
+        data={"semester": "III-I Sem", "section": "CSE-B", "replace_section": "true"},
+        files={"file": ("timetable.csv", tt_csv, "text/csv")},
+    )
+    assert res_tt.status_code == 200
+    assert res_tt.json()["data"]["imported_count"] == 1
+
+    # 3. Valid PNG image upload for timetable (mock AI Vision extraction)
+    png_bytes = b"\x89PNG\r\n\x1a\n" + b"\x00" * 32
+    monkeypatch.setattr(
+        cal_router.AIProviderManager,
+        "generate_text_with_resilience",
+        lambda self, **kwargs: (
+            '[{"day_of_week":"Wednesday","period_number":2,"start_time":"10:00","end_time":"10:50",'
+            '"subject_name":"DBMS","subject_code":"CS301","faculty":"Dr. Rao","room":"A-204","slot_type":"LECTURE"}]',
+            "Gemini",
+            "mock",
+            False,
+        ),
+    )
+    res_img = cal_client.post(
+        "/api/v1/calendar/timetable/import-file",
+        headers=hdr_a,
+        data={"semester": "III-I Sem", "section": "CSE-C", "replace_section": "false"},
+        files={"file": ("timetable.png", png_bytes, "image/png")},
+    )
+    assert res_img.status_code == 200
+    assert res_img.json()["data"]["imported_count"] == 1
+
+    # 4. Forbidden executable file must be rejected
+    bad_res = cal_client.post(
+        "/api/v1/calendar/timetable/import-file",
+        headers=hdr_a,
+        data={"semester": "III-I Sem", "section": "CSE-C"},
+        files={"file": ("bad.exe", b"MZ1234", "application/octet-stream")},
+    )
+    assert bad_res.status_code == 400
+

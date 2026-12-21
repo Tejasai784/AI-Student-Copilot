@@ -781,6 +781,37 @@ export const api = {
     await handleResponse<null>(res);
   },
 
+  async importCalendarFile(
+    file: File,
+    opts: { semester: string; replace_semester?: boolean }
+  ): Promise<{ imported_count: number; skipped_count: number; filename: string }> {
+    const fd = new FormData();
+    fd.append('file', file);
+    fd.append('semester', opts.semester);
+    fd.append('replace_semester', String(Boolean(opts.replace_semester)));
+    const res = await apiFetch(`${API_BASE}/calendar/events/import-file`, {
+      method: 'POST',
+      body: fd,
+    });
+    return handleResponse(res);
+  },
+
+  async importTimetableFile(
+    file: File,
+    opts: { semester: string; section: string; replace_section?: boolean }
+  ): Promise<{ imported_count: number; skipped_count: number; filename: string }> {
+    const fd = new FormData();
+    fd.append('file', file);
+    fd.append('semester', opts.semester);
+    fd.append('section', opts.section);
+    fd.append('replace_section', String(Boolean(opts.replace_section)));
+    const res = await apiFetch(`${API_BASE}/calendar/timetable/import-file`, {
+      method: 'POST',
+      body: fd,
+    });
+    return handleResponse(res);
+  },
+
   async importTimetableCsv(data: {
     csv_text: string;
     default_semester: string;

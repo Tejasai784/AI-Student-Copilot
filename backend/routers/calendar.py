@@ -3,11 +3,14 @@ from __future__ import annotations
 
 import csv
 import io
+import json
 import re
+import tempfile
 from datetime import date, datetime, timedelta, timezone
+from pathlib import Path
 from typing import Any, Dict, List, Optional
 
-from fastapi import APIRouter, Depends, HTTPException, Query, Response, status
+from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, Response, UploadFile, status
 from sqlalchemy import or_
 from sqlalchemy.orm import Session
 
@@ -24,6 +27,13 @@ from backend.schemas import (
     TimetableSlotUpdateRequest,
 )
 from database.models import AcademicCalendarEvent, TimetableSlot, User
+from models.ai_provider import AIProviderManager
+from rag.document_loader import DocumentExtractionError, extract_text_from_file
+from services.chat_attachment_service import (
+    MAX_ATTACHED_TEXT_CHARS,
+    MAX_SCANNED_PDF_INLINE_BYTES,
+    validate_chat_attachment,
+)
 
 router = APIRouter(prefix="/api/v1/calendar", tags=["Academic Calendar & Timetable"])
 
@@ -220,6 +230,212 @@ def delete_calendar_event(
     return ApiResponse(success=True, data=None, message="Calendar event deleted.")
 
 
+def _extract_json_array(raw_text: str) -> List[Dict[str, Any]]:
+    """Extracts a JSON list from an LLM response (handles ```json fences cleanly)."""
+    cleaned = (raw_text or "").strip()
+    if cleaned.startswith("```"):
+        cleaned = re.sub(r"^```(?:json)?\s*", "", cleaned, flags=re.IGNORECASE)
+        cleaned = re.sub(r"\s*```$", "", cleaned)
+    try:
+        parsed = json.loads(cleaned)
+        if isinstance(parsed, list):
+            return [x for x in parsed if isinstance(x, dict)]
+    except Exception:
+        pass
+    match = re.search(r"\[[\s\S]*\]", cleaned)
+    if match:
+        parsed = json.loads(match.group(0))
+        if isinstance(parsed, list):
+            return [x for x in parsed if isinstance(x, dict)]
+    raise ValueError("Could not parse structured JSON items from the uploaded file.")
+
+
+def _prepare_file_inputs_for_ai(
+    file_bytes: bytes, filename: str, kind: str, content_type: str
+) -> tuple[str, List[Dict[str, Any]]]:
+    """Extracts text from documents and builds multimodal media_parts for images/scanned PDFs."""
+    ext = Path(filename).suffix.lower()
+    if kind == "image":
+        return "", [{"mime_type": content_type, "data": file_bytes}]
+
+    extracted_text = ""
+    media_parts: List[Dict[str, Any]] = []
+    with tempfile.NamedTemporaryFile(suffix=ext, delete=False) as tmp:
+        tmp.write(file_bytes)
+        tmp_path = Path(tmp.name)
+    try:
+        pages = extract_text_from_file(tmp_path, filename)
+        extracted_text = "\n\n".join(str(p.get("text") or "").strip() for p in pages if str(p.get("text") or "").strip())
+    except DocumentExtractionError:
+        extracted_text = ""
+    finally:
+        tmp_path.unlink(missing_ok=True)
+
+    # Scanned/image PDF fallback
+    if ext == ".pdf" and len(extracted_text.strip()) < 40 and len(file_bytes) <= MAX_SCANNED_PDF_INLINE_BYTES:
+        media_parts.append({"mime_type": "application/pdf", "data": file_bytes})
+
+    return extracted_text[:MAX_ATTACHED_TEXT_CHARS], media_parts
+
+
+def _parse_events_csv(csv_text: str, default_semester: str, user_id: int) -> List[AcademicCalendarEvent]:
+    reader = csv.DictReader(io.StringIO(csv_text.strip()))
+    if not reader.fieldnames:
+        return []
+    out: List[AcademicCalendarEvent] = []
+    for row in reader:
+        norm = {str(k).strip().lower(): (v or "").strip() for k, v in row.items() if k}
+        title = norm.get("title") or norm.get("event") or norm.get("description")
+        start_raw = norm.get("start_date") or norm.get("date") or norm.get("from")
+        if not title or not start_raw:
+            continue
+        start_d = date.fromisoformat(start_raw[:10])
+        end_raw = norm.get("end_date") or norm.get("to") or start_raw
+        end_d = date.fromisoformat(end_raw[:10])
+        if end_d < start_d:
+            end_d = start_d
+        ev_type_raw = (norm.get("event_type") or norm.get("type") or norm.get("category") or "EVENT").upper()
+        ev_type = ev_type_raw if ev_type_raw in ALLOWED_EVENT_TYPES else "EVENT"
+        out.append(
+            AcademicCalendarEvent(
+                user_id=user_id,
+                semester=(norm.get("semester") or default_semester)[:60],
+                title=title[:200],
+                event_type=ev_type,
+                start_date=start_d,
+                end_date=end_d,
+                notes=(norm.get("notes") or "") or None,
+            )
+        )
+    return out
+
+
+def _parse_iso_date_safe(raw: Any) -> Optional[date]:
+    text = str(raw or "").strip()
+    if not text:
+        return None
+    try:
+        return date.fromisoformat(text[:10])
+    except Exception:
+        return None
+
+
+@router.post("/events/import-file", response_model=ApiResponse[Dict[str, Any]])
+async def import_calendar_events_file(
+    file: UploadFile = File(...),
+    semester: str = Form("Current Semester"),
+    replace_semester: bool = Form(False),
+    db: Session = Depends(get_db_session),
+    user: User = Depends(get_optional_current_user),
+):
+    """Imports semester academic calendar events from PDF, CSV, TXT, DOCX, or image (PNG/JPG/WEBP/GIF)."""
+    file_bytes = await file.read()
+    filename = file.filename or "calendar.pdf"
+    ok, err, kind, content_type = validate_chat_attachment(file_bytes, filename)
+    if not ok:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=err)
+
+    clean_semester = semester.strip() or "Current Semester"
+    ext = Path(filename).suffix.lower()
+    created: List[AcademicCalendarEvent] = []
+    skipped = 0
+
+    # Fast deterministic path for well-formed CSV files
+    if ext == ".csv":
+        try:
+            csv_str = file_bytes.decode("utf-8-sig", errors="replace")
+            created = _parse_events_csv(csv_str, clean_semester, user.id)
+        except Exception:
+            created = []
+
+    if not created:
+        extracted_text, media_parts = _prepare_file_inputs_for_ai(file_bytes, filename, kind, content_type)
+        if not extracted_text.strip() and not media_parts:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="No readable text or image content found in the uploaded file.",
+            )
+        prompt = (
+            "Extract all academic calendar events from the provided file/image. "
+            "Return ONLY a valid JSON array (no markdown commentary) where each item has:\n"
+            '{"title": string, "event_type": "CLASSWORK"|"EXAM"|"HOLIDAY"|"LAB"|"DEADLINE"|"EVENT", '
+            '"start_date": "YYYY-MM-DD", "end_date": "YYYY-MM-DD", "notes": string}\n'
+            "Use exact dates shown in the document. If a single-day event, set end_date equal to start_date."
+        )
+        if extracted_text.strip():
+            prompt += f"\n\nDOCUMENT TEXT:\n{extracted_text}"
+
+        mgr = AIProviderManager()
+        kwargs: Dict[str, Any] = {"media_parts": media_parts} if media_parts else {}
+        ai_text, provider, _, is_fallback = mgr.generate_text_with_resilience(
+            prompt=prompt,
+            system_instruction="You extract structured academic calendar JSON arrays accurately. Never invent dates.",
+            temperature=0.0,
+            max_tokens=4000,
+            **kwargs,
+        )
+        if is_fallback or provider == "Offline":
+            raise HTTPException(
+                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                detail="AI extraction service is unavailable right now. Upload a CSV with columns title,event_type,start_date,end_date or check AI API key.",
+            )
+        try:
+            items = _extract_json_array(ai_text)
+        except Exception as exc:
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                detail=f"Could not extract calendar events from '{filename}': {exc}",
+            )
+
+        for item in items[:200]:
+            title = str(item.get("title") or "").strip()
+            start_d = _parse_iso_date_safe(item.get("start_date"))
+            if not title or not start_d:
+                skipped += 1
+                continue
+            end_d = _parse_iso_date_safe(item.get("end_date")) or start_d
+            if end_d < start_d:
+                end_d = start_d
+            raw_type = str(item.get("event_type") or "EVENT").strip().upper()
+            ev_type = raw_type if raw_type in ALLOWED_EVENT_TYPES else "EVENT"
+            created.append(
+                AcademicCalendarEvent(
+                    user_id=user.id,
+                    semester=clean_semester[:60],
+                    title=title[:200],
+                    event_type=ev_type,
+                    start_date=start_d,
+                    end_date=end_d,
+                    notes=str(item.get("notes") or "").strip() or None,
+                )
+            )
+
+    if not created:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="No valid calendar events could be extracted from this file.",
+        )
+
+    if replace_semester:
+        _scope_user(
+            db.query(AcademicCalendarEvent).filter(AcademicCalendarEvent.semester == clean_semester),
+            AcademicCalendarEvent.user_id,
+            user.id,
+        ).delete(synchronize_session=False)
+
+    db.add_all(created)
+    db.commit()
+    return ApiResponse(
+        success=True,
+        data={
+            "imported_count": len(created),
+            "skipped_count": skipped,
+            "filename": Path(filename).name,
+        },
+        message=f"Imported {len(created)} calendar events from {Path(filename).name}.",
+    )
+
+
 @router.get("/events/export-ics")
 def export_calendar_ics(
     semester: Optional[str] = Query(None),
@@ -402,6 +618,147 @@ def delete_timetable_slot(
     db.delete(slot)
     db.commit()
     return ApiResponse(success=True, data=None, message="Timetable period deleted.")
+
+
+@router.post("/timetable/import-file", response_model=ApiResponse[Dict[str, Any]])
+async def import_timetable_file(
+    file: UploadFile = File(...),
+    semester: str = Form("Current Semester"),
+    section: str = Form("Section A"),
+    replace_section: bool = Form(False),
+    db: Session = Depends(get_db_session),
+    user: User = Depends(get_optional_current_user),
+):
+    """Imports section timetable slots from PNG/JPG/WEBP/GIF images, PDF, CSV, TXT, or DOCX."""
+    file_bytes = await file.read()
+    filename = file.filename or "timetable.png"
+    ok, err, kind, content_type = validate_chat_attachment(file_bytes, filename)
+    if not ok:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=err)
+
+    clean_semester = semester.strip() or "Current Semester"
+    clean_section = section.strip() or "Section A"
+    ext = Path(filename).suffix.lower()
+
+    # Fast deterministic path for CSV timetable uploads
+    if ext == ".csv":
+        csv_str = file_bytes.decode("utf-8-sig", errors="replace")
+        try:
+            res = import_timetable_csv(
+                TimetableCsvImportRequest(
+                    csv_text=csv_str,
+                    default_semester=clean_semester,
+                    default_section=clean_section,
+                    replace_section=replace_section,
+                ),
+                db=db,
+                user=user,
+            )
+            if res.data:
+                res.data["filename"] = Path(filename).name
+            return res
+        except HTTPException:
+            pass
+
+    extracted_text, media_parts = _prepare_file_inputs_for_ai(file_bytes, filename, kind, content_type)
+    if not extracted_text.strip() and not media_parts:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="No readable text or image content found in the uploaded file.",
+        )
+
+    prompt = (
+        "Extract every class period from this college section timetable. "
+        "Return ONLY a valid JSON array (no markdown commentary) where each object has:\n"
+        '{"day_of_week": "Monday"|"Tuesday"|"Wednesday"|"Thursday"|"Friday"|"Saturday", '
+        '"period_number": integer (1-12), "start_time": "HH:MM" (24-hour), "end_time": "HH:MM" (24-hour), '
+        '"subject_name": string, "subject_code": string, "faculty": string, "room": string, '
+        '"slot_type": "LECTURE"|"LAB"|"TUTORIAL"|"BREAK"}\n'
+        "Read row/column headers carefully. Convert 12-hour times (like 1:30 PM) to 24-hour format (13:30)."
+    )
+    if extracted_text.strip():
+        prompt += f"\n\nDOCUMENT TEXT:\n{extracted_text}"
+
+    mgr = AIProviderManager()
+    kwargs: Dict[str, Any] = {"media_parts": media_parts} if media_parts else {}
+    ai_text, provider, _, is_fallback = mgr.generate_text_with_resilience(
+        prompt=prompt,
+        system_instruction="You extract structured college timetable JSON arrays accurately from images and documents.",
+        temperature=0.0,
+        max_tokens=4000,
+        **kwargs,
+    )
+    if is_fallback or provider == "Offline":
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="AI extraction service is unavailable right now. Upload a CSV file or check your AI API key.",
+        )
+
+    try:
+        items = _extract_json_array(ai_text)
+    except Exception as exc:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail=f"Could not extract timetable periods from '{filename}': {exc}",
+        )
+
+    created_slots: List[TimetableSlot] = []
+    skipped = 0
+    for item in items[:200]:
+        try:
+            day = _normalize_day(str(item.get("day_of_week") or ""))
+            start_t = _normalize_time(str(item.get("start_time") or ""), "start_time")
+            end_t = _normalize_time(str(item.get("end_time") or ""), "end_time")
+            subject_name = str(item.get("subject_name") or "").strip()
+            if not subject_name or end_t <= start_t:
+                skipped += 1
+                continue
+            p_num = max(1, min(12, int(item.get("period_number") or 1)))
+            raw_type = str(item.get("slot_type") or "LECTURE").strip().upper()
+            slot_type = raw_type if raw_type in ALLOWED_SLOT_TYPES else "LECTURE"
+            created_slots.append(
+                TimetableSlot(
+                    user_id=user.id,
+                    semester=clean_semester[:60],
+                    section=clean_section[:40],
+                    day_of_week=day,
+                    period_number=p_num,
+                    start_time=start_t,
+                    end_time=end_t,
+                    subject_name=subject_name[:150],
+                    subject_code=str(item.get("subject_code") or "").strip()[:40] or None,
+                    faculty=str(item.get("faculty") or "").strip()[:120] or None,
+                    room=str(item.get("room") or "").strip()[:80] or None,
+                    slot_type=slot_type,
+                )
+            )
+        except Exception:
+            skipped += 1
+
+    if not created_slots:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="No valid timetable periods could be extracted from this file.",
+        )
+
+    if replace_section:
+        _scope_user(
+            db.query(TimetableSlot).filter(TimetableSlot.section == clean_section),
+            TimetableSlot.user_id,
+            user.id,
+        ).delete(synchronize_session=False)
+
+    db.add_all(created_slots)
+    db.commit()
+    return ApiResponse(
+        success=True,
+        data={
+            "imported_count": len(created_slots),
+            "skipped_count": skipped,
+            "filename": Path(filename).name,
+        },
+        message=f"Imported {len(created_slots)} timetable periods from {Path(filename).name}.",
+    )
 
 
 @router.post("/timetable/import-csv", response_model=ApiResponse[Dict[str, Any]])

@@ -746,8 +746,8 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
           ) : (
             <div className="md:col-span-3 rounded-2xl border border-dashed border-border/80 bg-surface-muted/25 p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
               <p className="text-xs text-ink-muted">
-                No classes scheduled for {calendarSummary?.today_day || 'today'}. Add your Vignan
-                semester dates and daily section timetable to see live countdowns and classes here.
+                No classes scheduled for {calendarSummary?.today_day || 'today'}. Add your semester
+                dates and daily section timetable to see live countdowns and classes here.
               </p>
               <Button type="button" size="sm" variant="secondary" onClick={onNavigateToCalendar}>
                 Set Up Calendar
