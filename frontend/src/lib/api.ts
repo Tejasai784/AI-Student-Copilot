@@ -28,6 +28,9 @@ import {
   VoiceTranscribeResponse,
   AuthUser,
   AuthTokenResponse,
+  CalendarEventItem,
+  TimetableSlotItem,
+  CalendarSummaryData,
 } from '../types';
 
 export function getApiBase(): string {
@@ -640,5 +643,166 @@ export const api = {
   async getCurrentUser(): Promise<AuthUser> {
     const res = await apiFetch(`${API_BASE}/auth/me`);
     return handleResponse<AuthUser>(res);
+  },
+
+  // 15. Academic Calendar & Section Timetable
+  async getCalendarEvents(params?: {
+    semester?: string;
+    event_type?: string;
+  }): Promise<CalendarEventItem[]> {
+    const qs = new URLSearchParams();
+    if (params?.semester) qs.set('semester', params.semester);
+    if (params?.event_type) qs.set('event_type', params.event_type);
+    const suffix = qs.toString() ? `?${qs.toString()}` : '';
+    const res = await apiFetch(`${API_BASE}/calendar/events${suffix}`);
+    return handleResponse<CalendarEventItem[]>(res);
+  },
+
+  async createCalendarEvent(data: {
+    semester: string;
+    title: string;
+    event_type: string;
+    start_date: string;
+    end_date?: string;
+    notes?: string;
+  }): Promise<CalendarEventItem> {
+    const res = await apiFetch(`${API_BASE}/calendar/events`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(data),
+    });
+    return handleResponse<CalendarEventItem>(res);
+  },
+
+  async updateCalendarEvent(
+    id: number,
+    data: Partial<{
+      semester: string;
+      title: string;
+      event_type: string;
+      start_date: string;
+      end_date: string;
+      notes: string;
+    }>
+  ): Promise<CalendarEventItem> {
+    const res = await apiFetch(`${API_BASE}/calendar/events/${id}`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(data),
+    });
+    return handleResponse<CalendarEventItem>(res);
+  },
+
+  async deleteCalendarEvent(id: number): Promise<void> {
+    const res = await apiFetch(`${API_BASE}/calendar/events/${id}`, {
+      method: 'DELETE',
+    });
+    await handleResponse<null>(res);
+  },
+
+  async downloadCalendarIcs(semester?: string): Promise<void> {
+    const suffix = semester ? `?semester=${encodeURIComponent(semester)}` : '';
+    const res = await apiFetch(`${API_BASE}/calendar/events/export-ics${suffix}`);
+    if (!res.ok) throw new Error('Failed to export calendar file.');
+    const blob = await res.blob();
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = 'academic-calendar.ics';
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    URL.revokeObjectURL(url);
+  },
+
+  async getTimetableSlots(params?: {
+    semester?: string;
+    section?: string;
+    day_of_week?: string;
+  }): Promise<TimetableSlotItem[]> {
+    const qs = new URLSearchParams();
+    if (params?.semester) qs.set('semester', params.semester);
+    if (params?.section) qs.set('section', params.section);
+    if (params?.day_of_week) qs.set('day_of_week', params.day_of_week);
+    const suffix = qs.toString() ? `?${qs.toString()}` : '';
+    const res = await apiFetch(`${API_BASE}/calendar/timetable${suffix}`);
+    return handleResponse<TimetableSlotItem[]>(res);
+  },
+
+  async createTimetableSlot(data: {
+    semester: string;
+    section: string;
+    day_of_week: string;
+    period_number: number;
+    start_time: string;
+    end_time: string;
+    subject_name: string;
+    subject_code?: string;
+    faculty?: string;
+    room?: string;
+    slot_type: string;
+  }): Promise<TimetableSlotItem> {
+    const res = await apiFetch(`${API_BASE}/calendar/timetable`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(data),
+    });
+    return handleResponse<TimetableSlotItem>(res);
+  },
+
+  async updateTimetableSlot(
+    id: number,
+    data: Partial<{
+      semester: string;
+      section: string;
+      day_of_week: string;
+      period_number: number;
+      start_time: string;
+      end_time: string;
+      subject_name: string;
+      subject_code: string;
+      faculty: string;
+      room: string;
+      slot_type: string;
+    }>
+  ): Promise<TimetableSlotItem> {
+    const res = await apiFetch(`${API_BASE}/calendar/timetable/${id}`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(data),
+    });
+    return handleResponse<TimetableSlotItem>(res);
+  },
+
+  async deleteTimetableSlot(id: number): Promise<void> {
+    const res = await apiFetch(`${API_BASE}/calendar/timetable/${id}`, {
+      method: 'DELETE',
+    });
+    await handleResponse<null>(res);
+  },
+
+  async importTimetableCsv(data: {
+    csv_text: string;
+    default_semester: string;
+    default_section: string;
+    replace_section?: boolean;
+  }): Promise<{ imported_count: number; skipped_count: number; errors: string[] }> {
+    const res = await apiFetch(`${API_BASE}/calendar/timetable/import-csv`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(data),
+    });
+    return handleResponse(res);
+  },
+
+  async getCalendarSummary(section?: string): Promise<CalendarSummaryData> {
+    const now = new Date();
+    const localIso = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(
+      now.getDate()
+    ).padStart(2, '0')}`;
+    const qs = new URLSearchParams({ today_override: localIso });
+    if (section) qs.set('section', section);
+    const res = await apiFetch(`${API_BASE}/calendar/summary?${qs.toString()}`);
+    return handleResponse<CalendarSummaryData>(res);
   },
 };

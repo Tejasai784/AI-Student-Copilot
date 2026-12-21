@@ -4,13 +4,14 @@ import * as Dialog from '@radix-ui/react-dialog';
 import {
   LayoutDashboard,
   MessageSquare,
-  BookOpen,
   UploadCloud,
   FileText,
   HelpCircle,
   Award,
   Calendar,
+  CalendarDays,
   CheckSquare,
+  Download,
   AlertTriangle,
   TrendingUp,
   FileCheck,
@@ -33,16 +34,17 @@ import { api } from '../../lib/api';
 import { AuthUser, StudentProfile } from '../../types';
 import { AuthModal } from '../auth/AuthModal';
 import { RadixTooltip, EASE_OUT_EXPO } from '../ui/Primitives';
+import { useInstallPrompt } from '../../hooks/useInstallPrompt';
 
 export type NavTab =
   | 'dashboard'
   | 'chat'
-  | 'knowledge'
   | 'materials'
   | 'syllabus'
   | 'quizzes'
   | 'mock_exams'
   | 'planner'
+  | 'calendar'
   | 'goals'
   | 'weaknesses'
   | 'analytics'
@@ -55,12 +57,12 @@ export type NavTab =
 const TAB_TITLES: Record<NavTab, string> = {
   dashboard: 'Today Dashboard',
   chat: 'AI Academic Tutor',
-  knowledge: 'Knowledge Base',
   materials: 'Course Materials',
   syllabus: 'Syllabus & Topics',
   quizzes: 'Practice Quizzes',
   mock_exams: 'Mock Exams',
   planner: 'Study Planner',
+  calendar: 'Academic Calendar',
   goals: 'Goals & Tasks',
   weaknesses: 'Weak Topics',
   analytics: 'Progress Analytics',
@@ -85,6 +87,8 @@ export const AppShell: React.FC<AppShellProps> = ({ currentTab, onSelectTab, chi
   const [profile, setProfile] = useState<StudentProfile | null>(null);
   const [authUser, setAuthUser] = useState<AuthUser | null>(null);
   const [authModalOpen, setAuthModalOpen] = useState(false);
+  const [iosHelpOpen, setIosHelpOpen] = useState(false);
+  const install = useInstallPrompt();
 
   const loadAccountAndProfile = () => {
     Promise.all([
@@ -178,7 +182,6 @@ export const AppShell: React.FC<AppShellProps> = ({ currentTab, onSelectTab, chi
       items: [
         { id: 'dashboard', label: 'Today Dashboard', icon: LayoutDashboard },
         { id: 'chat', label: 'AI Academic Tutor', icon: MessageSquare },
-        { id: 'knowledge', label: 'Knowledge Base', icon: BookOpen },
         { id: 'materials', label: 'Course Materials', icon: UploadCloud },
         { id: 'syllabus', label: 'Syllabus & Topics', icon: FileText },
       ],
@@ -194,6 +197,7 @@ export const AppShell: React.FC<AppShellProps> = ({ currentTab, onSelectTab, chi
       label: 'Track',
       items: [
         { id: 'planner', label: 'Study Planner', icon: Calendar },
+        { id: 'calendar', label: 'Academic Calendar', icon: CalendarDays },
         { id: 'goals', label: 'Goals & Tasks', icon: CheckSquare },
         { id: 'weaknesses', label: 'Weak Topics', icon: AlertTriangle },
         { id: 'analytics', label: 'Progress Analytics', icon: TrendingUp },
@@ -446,6 +450,26 @@ export const AppShell: React.FC<AppShellProps> = ({ currentTab, onSelectTab, chi
               </button>
             )}
 
+            {/* PWA Install App button (shows when browser supports install or on iOS Safari) */}
+            {install.showInstallButton && (
+              <RadixTooltip content="Install Student Copilot on your home screen" side="bottom">
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (install.canPrompt) {
+                      void install.promptInstall();
+                    } else if (install.isIos) {
+                      setIosHelpOpen(true);
+                    }
+                  }}
+                  className="hidden sm:flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-focus/12 text-focus border border-focus/25 hover:bg-focus hover:text-white text-xs font-semibold transition-colors"
+                >
+                  <Download size={13} />
+                  <span>Install App</span>
+                </button>
+              </RadixTooltip>
+            )}
+
             {/* Theme Toggle */}
             <RadixTooltip content={theme === 'dark' ? 'Switch to light mode' : 'Switch to dark mode'} side="bottom">
               <button
@@ -522,7 +546,24 @@ export const AppShell: React.FC<AppShellProps> = ({ currentTab, onSelectTab, chi
                 </div>
               ))}
             </div>
-            <div className="pt-3 border-t border-border/80 flex items-center justify-between text-[11px] font-mono text-ink-muted">
+            <div className="pt-3 border-t border-border/80 space-y-2 text-[11px] font-mono text-ink-muted">
+              {install.showInstallButton && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setMobileMenuOpen(false);
+                    if (install.canPrompt) {
+                      void install.promptInstall();
+                    } else if (install.isIos) {
+                      setIosHelpOpen(true);
+                    }
+                  }}
+                  className="w-full py-2 px-3 rounded-xl bg-focus text-white font-sans text-xs font-semibold flex items-center justify-center gap-1.5"
+                >
+                  <Download size={13} />
+                  <span>Install App to Home Screen</span>
+                </button>
+              )}
               <span className="flex items-center gap-1.5 truncate">
                 <span className={`h-1.5 w-1.5 rounded-full ${isOffline ? 'bg-weak' : 'bg-good'}`} />
                 {providerInfo}
@@ -540,6 +581,30 @@ export const AppShell: React.FC<AppShellProps> = ({ currentTab, onSelectTab, chi
           refreshProviderBadge();
         }}
       />
+
+      {/* iOS Safari Add-to-Home-Screen guidance */}
+      <Dialog.Root open={iosHelpOpen} onOpenChange={setIosHelpOpen}>
+        <Dialog.Portal>
+          <Dialog.Overlay className="fixed inset-0 z-50 bg-black/55 backdrop-blur-sm" />
+          <Dialog.Content className="fixed left-1/2 top-1/2 z-50 w-[90vw] max-w-sm -translate-x-1/2 -translate-y-1/2 rounded-3xl border border-border bg-surface p-6 shadow-2xl space-y-3 focus:outline-none">
+            <div className="flex items-center justify-between">
+              <Dialog.Title className="font-heading font-bold text-base text-ink">
+                Install on iPhone / iPad
+              </Dialog.Title>
+              <Dialog.Close asChild>
+                <button type="button" aria-label="Close" className="p-1 rounded-lg text-ink-muted hover:text-ink">
+                  <X size={16} />
+                </button>
+              </Dialog.Close>
+            </div>
+            <Dialog.Description className="text-xs text-ink-muted leading-relaxed">
+              In Safari, tap the <strong className="text-ink">Share</strong> icon at the bottom of
+              the screen, then tap <strong className="text-ink">Add to Home Screen</strong> to launch
+              Student Copilot like a native app.
+            </Dialog.Description>
+          </Dialog.Content>
+        </Dialog.Portal>
+      </Dialog.Root>
     </div>
   );
 };

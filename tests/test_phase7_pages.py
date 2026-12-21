@@ -24,7 +24,6 @@ def test_phase7_frontend_source_components_exist():
 
     expected_components = [
         "materials/MaterialsView.tsx",
-        "knowledge/KnowledgeView.tsx",
         "syllabus/SyllabusView.tsx",
         "quizzes/QuizzesView.tsx",
         "mock_exams/MockExamsView.tsx",

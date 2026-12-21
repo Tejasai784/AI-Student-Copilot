@@ -604,6 +604,31 @@ def test_tutor_conversational_greeting_syllabus_and_relevance_filtering(isolated
     assert "TCP_Handshake_Notes" in tcp_data["citations"][0]["document_name"]
 
 
+def test_clean_tutor_answer_strips_source_tags_and_fixes_headings():
+    from services.tutor_service import clean_tutor_answer_text
+
+    dirty = (
+        "**## Scheduling Overview**\n"
+        "###Types of Schedules\n"
+        "Scheduling decides execution order (Source 2). Serial and non-serial (Source 5) "
+        "or recoverable schedules (Source 1, Source 3) and strict [Source 4] prevent conflicts.\n"
+        "```python\n"
+        "# keep code comment intact\n"
+        "x = '(Source 1)'\n"
+        "```"
+    )
+    cleaned = clean_tutor_answer_text(dirty)
+    prose = cleaned.split("```")[0]
+    assert "(Source " not in prose
+    assert "[Source " not in prose
+    assert "## Scheduling Overview" in cleaned
+    assert "### Types of Schedules" in cleaned
+    assert "**##" not in cleaned
+    assert "execution order." in cleaned
+    assert "# keep code comment intact" in cleaned
+    assert "x = '(Source 1)'" in cleaned
+
+
 def test_multi_student_registration_isolation_and_db_persistence(isolated_client, monkeypatch):
     client, _ = isolated_client
     local_embedder = LocalSemanticEmbeddingGenerator()

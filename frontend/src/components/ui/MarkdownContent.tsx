@@ -1,9 +1,41 @@
-import React, { useState } from 'react';
+import React, { useMemo, useState } from 'react';
 import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
+import remarkMath from 'remark-math';
+import rehypeKatex from 'rehype-katex';
 import rehypeHighlight from 'rehype-highlight';
+import 'katex/dist/katex.min.css';
 import { Check, Copy } from 'lucide-react';
 import { cn } from '../../lib/utils';
+
+const INLINE_SOURCE_TAG_RE =
+  /\s*(?:\(\s*Sources?\s+\d+(?:\s*[,;&-]\s*(?:Sources?\s+)?\d+)*\s*\)|\[\s*Sources?\s+\d+(?:\s*[,;&-]\s*(?:Sources?\s+)?\d+)*\s*\])/gi;
+
+/**
+ * Cleans legacy/unwanted AI Tutor output artifacts without altering fenced or inline code:
+ * - Strips inline `(Source 1)`, `(Source 2, Source 3)`, `[Source 1]` markers
+ * - Fixes bold-wrapped or space-missing Markdown headings (e.g. `**## Title**`, `##Title`)
+ */
+export function normalizeTutorMarkdown(raw: string): string {
+  if (!raw) return '';
+  const blocks = raw.split(/(```[\s\S]*?```)/g);
+  return blocks
+    .map((block, idx) => {
+      if (idx % 2 === 1) return block;
+      const parts = block.split(/(`[^`\n]+`)/g);
+      return parts
+        .map((part, pIdx) => {
+          if (pIdx % 2 === 1) return part;
+          return part
+            .replace(INLINE_SOURCE_TAG_RE, '')
+            .replace(/^(\s*)\*\*\s*(#{1,6})\s*([^\n*]+?)\s*\*\*\s*$/gm, '$1$2 $3')
+            .replace(/^(\s*)(#{2,6})([^\s#\n])/gm, '$1$2 $3')
+            .replace(/[ \t]+([.,;:!?])/g, '$1');
+        })
+        .join('');
+    })
+    .join('');
+}
 
 const CodeBlock: React.FC<{
   className?: string;
@@ -73,6 +105,7 @@ export const MarkdownContent: React.FC<{
   content: string;
   className?: string;
 }> = ({ content, className }) => {
+  const normalized = useMemo(() => normalizeTutorMarkdown(content), [content]);
   return (
     <div
       className={cn(
@@ -81,8 +114,11 @@ export const MarkdownContent: React.FC<{
       )}
     >
       <ReactMarkdown
-        remarkPlugins={[remarkGfm]}
-        rehypePlugins={[[rehypeHighlight, { detect: true, ignoreMissing: true }]]}
+        remarkPlugins={[remarkGfm, remarkMath]}
+        rehypePlugins={[
+          [rehypeKatex, { strict: false, throwOnError: false }],
+          [rehypeHighlight, { detect: true, ignoreMissing: true }],
+        ]}
         components={{
           h1: ({ children }) => (
             <h1 className="font-heading font-bold text-xl text-ink mt-4 mb-2 tracking-tight border-b border-border/60 pb-1.5">
@@ -177,7 +213,7 @@ export const MarkdownContent: React.FC<{
           },
         }}
       >
-        {content}
+        {normalized}
       </ReactMarkdown>
     </div>
   );

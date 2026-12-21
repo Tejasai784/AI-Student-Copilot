@@ -404,3 +404,51 @@ export interface ProviderTelemetry {
   };
   active_provider: string;
 }
+
+export type CalendarEventType = 'CLASSWORK' | 'EXAM' | 'HOLIDAY' | 'LAB' | 'DEADLINE' | 'EVENT';
+export type TimetableSlotType = 'LECTURE' | 'LAB' | 'TUTORIAL' | 'BREAK';
+
+export interface CalendarEventItem {
+  id: number;
+  semester: string;
+  title: string;
+  event_type: CalendarEventType;
+  start_date: string;
+  end_date?: string | null;
+  notes?: string | null;
+  created_at: string;
+}
+
+export interface TimetableSlotItem {
+  id: number;
+  semester: string;
+  section: string;
+  day_of_week: string;
+  period_number: number;
+  start_time: string;
+  end_time: string;
+  subject_name: string;
+  subject_code?: string | null;
+  faculty?: string | null;
+  room?: string | null;
+  slot_type: TimetableSlotType;
+  created_at: string;
+}
+
+export interface CalendarSummaryData {
+  today_date: string;
+  today_day: string;
+  next_exam?: {
+    id: number;
+    title: string;
+    event_type: CalendarEventType;
+    semester: string;
+    start_date: string;
+    end_date: string;
+    days_remaining: number;
+  } | null;
+  upcoming_events: CalendarEventItem[];
+  today_classes: TimetableSlotItem[];
+  semesters: string[];
+  sections: string[];
+}

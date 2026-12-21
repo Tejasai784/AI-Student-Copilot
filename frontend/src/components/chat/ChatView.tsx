@@ -38,7 +38,7 @@ import { api } from '../../lib/api';
 import { streamChat } from '../../lib/streaming';
 import { useVoiceAssistant } from '../../hooks/useVoiceAssistant';
 import { Conversation, Message, CitationItem, Subject, ChatAttachmentItem } from '../../types';
-import { MarkdownContent } from '../ui/MarkdownContent';
+import { MarkdownContent, normalizeTutorMarkdown } from '../ui/MarkdownContent';
 import {
   StagedAttachment,
   StagedAttachmentsBar,
@@ -91,7 +91,6 @@ export const ChatView: React.FC<ChatViewProps> = ({
   const [isStreaming, setIsStreaming] = useState(false);
   const [streamStage, setStreamStage] = useState<string>('');
   const [streamTokens, setStreamTokens] = useState<string>('');
-  const [streamSources, setStreamSources] = useState<CitationItem[]>([]);
   const [streamProviderNotice, setStreamProviderNotice] = useState<string | null>(null);
   const [chatError, setChatError] = useState<string | null>(null);
   const [expandedTraceId, setExpandedTraceId] = useState<number | null>(null);
@@ -172,7 +171,6 @@ export const ChatView: React.FC<ChatViewProps> = ({
       const history = await api.getMessages(id);
       setMessages(history);
       setStreamTokens('');
-      setStreamSources([]);
       setStreamProviderNotice(null);
     } catch {
       setMessages([]);
@@ -361,7 +359,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
 
   const handleCopyMessage = async (msgId: string, content: string) => {
     try {
-      await navigator.clipboard.writeText(content);
+      await navigator.clipboard.writeText(normalizeTutorMarkdown(content));
       setCopiedMsgId(msgId);
       setTimeout(() => setCopiedMsgId((cur) => (cur === msgId ? null : cur)), 1800);
     } catch {
@@ -417,7 +415,6 @@ export const ChatView: React.FC<ChatViewProps> = ({
     }
     setIsStreaming(true);
     setStreamTokens('');
-    setStreamSources([]);
     setStreamStage(
       sentAttachments.length > 0 ? 'Reading attached files...' : 'Initializing tutor...'
     );
@@ -459,7 +456,6 @@ export const ChatView: React.FC<ChatViewProps> = ({
           },
           onSources: (sources) => {
             accumulatedSources = sources;
-            setStreamSources(sources);
           },
           onToken: (text) => {
             accumulatedTokens += text;
@@ -1223,28 +1219,8 @@ export const ChatView: React.FC<ChatViewProps> = ({
                         </div>
                       </div>
 
-                      {/* Main Markdown Content (GFM tables, syntax-highlighted code, safe) */}
+                      {/* Main Markdown Content (GFM tables, KaTeX math, syntax-highlighted code, safe) */}
                       <MarkdownContent content={m.content} />
-
-                      {/* Citation Pill Chips */}
-                      {m.citations && m.citations.length > 0 && (
-                        <div className="flex flex-wrap items-center gap-1.5 pt-2">
-                          <span className="text-[11px] font-semibold text-ink-muted mr-1">Cited:</span>
-                          {m.citations.map((c, i) => (
-                            <button
-                              key={i}
-                              onClick={() => setSelectedCitations([c])}
-                              className="px-2 py-0.5 rounded-full bg-surface-muted border border-border text-[11px] font-mono text-ink-muted hover:text-focus hover:border-focus/40 flex items-center gap-1 transition-colors"
-                            >
-                              <span>[{i + 1}]</span>
-                              <span className="truncate max-w-[120px]">
-                                {c.document_name || (c as any).filename || 'Study Material'}
-                              </span>
-                              <span className="text-[10px] text-ink-muted/80">p.{c.page_number}</span>
-                            </button>
-                          ))}
-                        </div>
-                      )}
                     </div>
                   )}
                 </motion.div>
@@ -1274,20 +1250,6 @@ export const ChatView: React.FC<ChatViewProps> = ({
                 ) : (
                   <div className="text-sm text-ink-muted italic">
                     Synthesizing response from retrieved materials...
-                  </div>
-                )}
-
-                {streamSources.length > 0 && (
-                  <div className="flex flex-wrap items-center gap-1.5 pt-2">
-                    <span className="text-[11px] font-semibold text-ink-muted mr-1">Retrieved Sources:</span>
-                    {streamSources.map((s, idx) => (
-                      <span
-                        key={idx}
-                        className="px-2 py-0.5 rounded-full bg-surface-muted border border-border text-[11px] font-mono text-ink-muted"
-                      >
-                        [{idx + 1}] {s.document_name || (s as any).filename || 'Study Material'} (p.{s.page_number})
-                      </span>
-                    ))}
                   </div>
                 )}
               </div>

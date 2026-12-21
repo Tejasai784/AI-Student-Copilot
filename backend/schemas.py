@@ -420,3 +420,102 @@ class ProviderDiagnosticsResponse(BaseModel):
     fallback_models: List[str] = []
     openai_configured: bool = False
     openai_connection: str = "NOT CONFIGURED"
+
+
+# ============================================================================
+# Academic Calendar & Section Timetable Schemas
+# ============================================================================
+
+class CalendarEventCreateRequest(BaseModel):
+    semester: str = Field("Current Semester", min_length=1, max_length=60)
+    title: str = Field(..., min_length=1, max_length=200)
+    event_type: str = "EVENT"
+    start_date: date
+    end_date: Optional[date] = None
+    notes: Optional[str] = None
+
+
+class CalendarEventUpdateRequest(BaseModel):
+    semester: Optional[str] = Field(None, min_length=1, max_length=60)
+    title: Optional[str] = Field(None, min_length=1, max_length=200)
+    event_type: Optional[str] = None
+    start_date: Optional[date] = None
+    end_date: Optional[date] = None
+    notes: Optional[str] = None
+
+
+class CalendarEventResponse(BaseModel):
+    id: int
+    semester: str
+    title: str
+    event_type: str
+    start_date: date
+    end_date: Optional[date] = None
+    notes: Optional[str] = None
+    created_at: datetime
+
+    model_config = ConfigDict(from_attributes=True)
+
+
+class TimetableSlotCreateRequest(BaseModel):
+    semester: str = Field("Current Semester", min_length=1, max_length=60)
+    section: str = Field("Section A", min_length=1, max_length=40)
+    day_of_week: str
+    period_number: int = Field(1, ge=1, le=12)
+    start_time: str = Field(..., min_length=4, max_length=10)
+    end_time: str = Field(..., min_length=4, max_length=10)
+    subject_name: str = Field(..., min_length=1, max_length=150)
+    subject_code: Optional[str] = Field(None, max_length=40)
+    faculty: Optional[str] = Field(None, max_length=120)
+    room: Optional[str] = Field(None, max_length=80)
+    slot_type: str = "LECTURE"
+
+
+class TimetableSlotUpdateRequest(BaseModel):
+    semester: Optional[str] = Field(None, min_length=1, max_length=60)
+    section: Optional[str] = Field(None, min_length=1, max_length=40)
+    day_of_week: Optional[str] = None
+    period_number: Optional[int] = Field(None, ge=1, le=12)
+    start_time: Optional[str] = Field(None, min_length=4, max_length=10)
+    end_time: Optional[str] = Field(None, min_length=4, max_length=10)
+    subject_name: Optional[str] = Field(None, min_length=1, max_length=150)
+    subject_code: Optional[str] = Field(None, max_length=40)
+    faculty: Optional[str] = Field(None, max_length=120)
+    room: Optional[str] = Field(None, max_length=80)
+    slot_type: Optional[str] = None
+
+
+class TimetableSlotResponse(BaseModel):
+    id: int
+    semester: str
+    section: str
+    day_of_week: str
+    period_number: int
+    start_time: str
+    end_time: str
+    subject_name: str
+    subject_code: Optional[str] = None
+    faculty: Optional[str] = None
+    room: Optional[str] = None
+    slot_type: str
+    created_at: datetime
+
+    model_config = ConfigDict(from_attributes=True)
+
+
+class TimetableCsvImportRequest(BaseModel):
+    csv_text: str = Field(..., min_length=5, max_length=50000)
+    default_semester: str = Field("Current Semester", min_length=1, max_length=60)
+    default_section: str = Field("Section A", min_length=1, max_length=40)
+    replace_section: bool = False
+
+
+class CalendarSummaryResponse(BaseModel):
+    today_date: date
+    today_day: str
+    next_exam: Optional[Dict[str, Any]] = None
+    upcoming_events: List[CalendarEventResponse] = []
+    today_classes: List[TimetableSlotResponse] = []
+    semesters: List[str] = []
+    sections: List[str] = []
+

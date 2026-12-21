@@ -47,6 +47,7 @@ from services.tutor_service import (
     _build_general_prompt,
     _build_conversational_prompt,
     _build_sources,
+    clean_tutor_answer_text,
     is_conversational_message,
     filter_relevant_chunks,
 )
@@ -577,12 +578,13 @@ async def _stream_chat_events(
                 except Exception:
                     pass
 
-        # 6. Record Assistant Message in DB
+        # 6. Record cleaned Assistant Message in DB (no inline (Source N) clutter or malformed headings)
+        cleaned_answer = clean_tutor_answer_text(full_answer)
         assistant_msg = add_message(
             db=db,
             conversation_id=conv_id,
             role="assistant",
-            content=full_answer,
+            content=cleaned_answer,
             agent_name=current_model,
             citations_json=json.dumps(sources) if sources else None
         )
@@ -595,7 +597,7 @@ async def _stream_chat_events(
                 "conversation_id": conv_id,
                 "message_id": assistant_msg.id,
                 "model_used": current_model,
-                "total_chars": len(full_answer),
+                "total_chars": len(cleaned_answer),
                 "finish_reason": "stop"
             })
         }

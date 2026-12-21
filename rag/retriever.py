@@ -178,7 +178,7 @@ def build_context_block(chunks: List[Dict[str, Any]]) -> str:
         v_id = chunk.get("vector_id", f"doc_{doc_id}_chk_{chunk.get('chunk_index', i)}")
         content = chunk.get("content", "").strip()
         lines.append(
-            f"[Source {i} | Document ID: {doc_id} | Chunk: {v_id} | Page {page} | Topic: {topic}]\n{content}"
+            f"[Excerpt {i} | Page {page} | Topic: {topic}]\n{content}"
         )
 
     return "\n\n---\n\n".join(lines)

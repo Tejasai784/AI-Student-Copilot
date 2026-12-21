@@ -471,6 +471,41 @@ class ProgressRecord(Base):
     created_at = Column(DateTime, default=utc_now, nullable=False)
 
 
+class AcademicCalendarEvent(Base):
+    """Semester-wise academic calendar event (exams, holidays, classwork, labs, deadlines)."""
+    __tablename__ = "academic_calendar_events"
+
+    id = Column(Integer, primary_key=True, index=True)
+    user_id = Column(Integer, ForeignKey("users.id", ondelete="CASCADE"), nullable=True, index=True)
+    semester = Column(String(60), default="Current Semester", nullable=False, index=True)
+    title = Column(String(200), nullable=False)
+    event_type = Column(String(40), default="EVENT", nullable=False)  # CLASSWORK | EXAM | HOLIDAY | LAB | DEADLINE | EVENT
+    start_date = Column(Date, nullable=False, index=True)
+    end_date = Column(Date, nullable=True)
+    notes = Column(Text, nullable=True)
+    created_at = Column(DateTime, default=utc_now, nullable=False)
+
+
+class TimetableSlot(Base):
+    """Daily section timetable period for a semester."""
+    __tablename__ = "timetable_slots"
+
+    id = Column(Integer, primary_key=True, index=True)
+    user_id = Column(Integer, ForeignKey("users.id", ondelete="CASCADE"), nullable=True, index=True)
+    semester = Column(String(60), default="Current Semester", nullable=False, index=True)
+    section = Column(String(40), default="Section A", nullable=False, index=True)
+    day_of_week = Column(String(12), nullable=False, index=True)  # Monday .. Saturday
+    period_number = Column(Integer, default=1, nullable=False)
+    start_time = Column(String(10), nullable=False)  # HH:MM (24h)
+    end_time = Column(String(10), nullable=False)  # HH:MM (24h)
+    subject_name = Column(String(150), nullable=False)
+    subject_code = Column(String(40), nullable=True)
+    faculty = Column(String(120), nullable=True)
+    room = Column(String(80), nullable=True)
+    slot_type = Column(String(20), default="LECTURE", nullable=False)  # LECTURE | LAB | TUTORIAL | BREAK
+    created_at = Column(DateTime, default=utc_now, nullable=False)
+
+
 # Aliases for specification compliance
 Topic = SyllabusTopic
 Quiz = ExamAttempt

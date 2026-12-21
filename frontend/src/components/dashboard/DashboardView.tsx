@@ -1,22 +1,36 @@
-import React, { useState, useEffect } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
-  Sparkles,
-  Clock,
-  ArrowRight,
-  CheckCircle2,
   AlertTriangle,
+  ArrowRight,
   Award,
-  ChevronRight,
-  Flame,
-  FileText,
-  TrendingUp,
   BookOpen,
-  Send,
-  Paperclip,
   Calendar,
+  CalendarDays,
+  CheckCircle2,
+  ChevronRight,
+  Clock,
+  FileText,
+  Flame,
+  Paperclip,
+  Send,
+  Sparkles,
+  TrendingUp,
 } from 'lucide-react';
+import {
+  Area,
+  AreaChart,
+  Bar,
+  BarChart,
+  CartesianGrid,
+  Cell,
+  ResponsiveContainer,
+  Tooltip,
+  XAxis,
+  YAxis,
+} from 'recharts';
 import { api } from '../../lib/api';
 import {
+  CalendarSummaryData,
   DashboardSummary,
   DocumentItem,
   Goal,
@@ -25,13 +39,16 @@ import {
   Subject,
   WeakTopic,
 } from '../../types';
-import {
-  AnimatedNumber,
-  BentoCard,
-  ProgressRing,
-  SparklineChart,
-  StatusPill,
-} from '../ui/Primitives';
+import { useGsapReveal } from '../../hooks/useGsapReveal';
+import { AnimatedNumber, ProgressRing } from '../ui/Primitives';
+import { Badge } from '../ui/badge';
+import { Button } from '../ui/button';
+import { Card, CardContent, CardHeader, CardTitle } from '../ui/card';
+import { ChartTooltip } from '../ui/chart-tooltip';
+import { Input } from '../ui/input';
+import { Progress } from '../ui/progress';
+import { Separator } from '../ui/separator';
+import { Skeleton } from '../ui/skeleton';
 
 interface DashboardViewProps {
   onNavigateToChat: () => void;
@@ -41,6 +58,7 @@ interface DashboardViewProps {
   onNavigateToAnalytics?: () => void;
   onNavigateToReports?: () => void;
   onNavigateToSyllabus?: () => void;
+  onNavigateToCalendar?: () => void;
 }
 
 export const DashboardView: React.FC<DashboardViewProps> = ({
@@ -51,7 +69,9 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
   onNavigateToAnalytics,
   onNavigateToReports,
   onNavigateToSyllabus,
+  onNavigateToCalendar,
 }) => {
+  const rootRef = useRef<HTMLDivElement>(null);
   const [data, setData] = useState<DashboardSummary | null>(null);
   const [goals, setGoals] = useState<Goal[]>([]);
   const [studyPlan, setStudyPlan] = useState<StudyPlanItem | null>(null);
@@ -59,10 +79,12 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
   const [subjects, setSubjects] = useState<Subject[]>([]);
   const [documents, setDocuments] = useState<DocumentItem[]>([]);
   const [performance, setPerformance] = useState<PerformanceData | null>(null);
+  const [calendarSummary, setCalendarSummary] = useState<CalendarSummaryData | null>(null);
   const [quickPrompt, setQuickPrompt] = useState('');
   const [loading, setLoading] = useState(true);
 
   useEffect(() => {
+    let active = true;
     Promise.all([
       api.getDashboard().catch(() => null),
       api.getGoals().catch(() => []),
@@ -71,7 +93,9 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
       api.getSubjects().catch(() => []),
       api.getDocuments().catch(() => []),
       api.getPerformance().catch(() => null),
-    ]).then(([dashData, goalList, planData, weakList, subjectList, docList, perfData]) => {
+      api.getCalendarSummary().catch(() => null),
+    ]).then(([dashData, goalList, planData, weakList, subjectList, docList, perfData, calData]) => {
+      if (!active) return;
       if (dashData) setData(dashData);
       if (goalList) setGoals(goalList);
       if (planData) setStudyPlan(planData);
@@ -79,9 +103,15 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
       if (subjectList) setSubjects(subjectList);
       if (docList) setDocuments(docList);
       if (perfData) setPerformance(perfData);
+      if (calData) setCalendarSummary(calData);
       setLoading(false);
     });
+    return () => {
+      active = false;
+    };
   }, []);
+
+  useGsapReveal(rootRef, [loading]);
 
   const getGreeting = () => {
     const hr = new Date().getHours();
@@ -133,17 +163,54 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
   const recentDocs = documents.slice(0, 3);
   const planPreviewTasks = (studyPlan?.tasks || []).slice(0, 4);
 
-  const trendPoints: number[] =
-    performance?.daily_trend && performance.daily_trend.length >= 2
-      ? performance.daily_trend.map((d) => Number(d.score ?? 0))
-      : quizAccuracy > 0
-      ? [Math.max(10, quizAccuracy - 14), Math.max(15, quizAccuracy - 6), quizAccuracy]
-      : [18, 22, 20, 26];
+  // Real trend data from backend — never fabricated
+  const trendData = (performance?.daily_trend || []).slice(-10).map((d) => ({
+    date: d.date,
+    label: d.date.length >= 10 ? d.date.slice(5) : d.date,
+    score: Number(d.score ?? 0),
+    exams: Number(d.exams_count ?? 0),
+  }));
+
+  // Real per-course syllabus completion data for Recharts (prefer unique names if codes repeat)
+  const codeCounts = subjects.reduce<Record<string, number>>((acc, s) => {
+    const k = (s.code || '').trim().toUpperCase();
+    if (k) acc[k] = (acc[k] || 0) + 1;
+    return acc;
+  }, {});
+  const seenCourseKeys = new Set<string>();
+  const courseChartData = subjects
+    .filter((s) => {
+      const key = `${(s.code || '').trim().toUpperCase()}::${s.name.trim().toLowerCase()}`;
+      if (seenCourseKeys.has(key)) return false;
+      seenCourseKeys.add(key);
+      return true;
+    })
+    .slice(0, 6)
+    .map((s) => {
+      const code = (s.code || '').trim();
+      const useCode = code && (codeCounts[code.toUpperCase()] || 0) <= 1;
+      const shortLabel = useCode
+        ? code
+        : s.name.length > 12
+        ? `${s.name.slice(0, 11)}…`
+        : s.name;
+      return {
+        name: shortLabel,
+        fullName: s.name,
+        progress: Math.round(Number(s.progress_percentage ?? 0)),
+        completed: Number(s.completed_topics ?? 0),
+        total: Number(s.topics_count ?? 0),
+      };
+    });
+  const hasTopicProgress = courseChartData.some((c) => c.total > 0);
 
   return (
-    <div className="p-4 md:p-7 max-w-[1380px] mx-auto space-y-5">
-      {/* 1. Minimal Linear-style Header Strip */}
-      <div className="flex flex-col md:flex-row md:items-end justify-between gap-3 pb-1">
+    <div ref={rootRef} className="p-4 md:p-7 max-w-[1380px] mx-auto space-y-5">
+      {/* 1. Header Strip */}
+      <div
+        data-gsap="hero"
+        className="flex flex-col md:flex-row md:items-end justify-between gap-3 pb-1"
+      >
         <div>
           <p className="text-[11px] font-mono uppercase tracking-[0.14em] text-focus font-medium mb-1">
             Academic Command Center
@@ -156,37 +223,52 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
               'Syncing live academic telemetry...'
             ) : (
               <>
-                Tracking <span className="text-ink font-semibold">{data?.total_subjects ?? 0} subjects</span> ·{' '}
-                <span className="text-ink font-semibold">{data?.total_materials ?? 0} study docs</span> ·{' '}
-                <span className="text-focus font-semibold">{data?.pending_tasks_today ?? 0} pending tasks</span>
+                Tracking{' '}
+                <span className="text-ink font-semibold">{data?.total_subjects ?? 0} subjects</span>{' '}
+                ·{' '}
+                <span className="text-ink font-semibold">
+                  {data?.total_materials ?? 0} study docs
+                </span>{' '}
+                ·{' '}
+                <span className="text-focus font-semibold">
+                  {data?.pending_tasks_today ?? 0} pending tasks
+                </span>
               </>
             )}
           </p>
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
-          <StatusPill tone="spark" dot>
+          <Badge variant="warning" className="py-1">
+            <span className="h-1.5 w-1.5 rounded-full bg-spark" />
             <Flame size={12} />
             <span>
-              Accuracy <AnimatedNumber value={quizAccuracy} decimals={1} suffix="%" className="font-mono font-semibold" />
+              Accuracy{' '}
+              <AnimatedNumber
+                value={quizAccuracy}
+                decimals={1}
+                suffix="%"
+                className="font-mono font-semibold"
+              />
             </span>
-          </StatusPill>
-          <StatusPill tone="focus" dot pulse={!loading}>
-            <span className="font-mono">{totalAttempts} Quiz Runs</span>
-          </StatusPill>
+          </Badge>
+          <Badge variant="default" className="py-1 font-mono">
+            <span
+              className={`h-1.5 w-1.5 rounded-full bg-focus ${!loading ? 'animate-pulse' : ''}`}
+            />
+            {totalAttempts} Quiz Runs
+          </Badge>
         </div>
       </div>
 
-      {/* 2. Modern Bento Grid — Primary Hero Row */}
+      {/* 2. Primary Hero Bento Row */}
       <div className="grid grid-cols-1 md:grid-cols-6 xl:grid-cols-12 gap-4 md:gap-5">
-        {/* Centerpiece Card: AI Academic Tutor + Quick Launch Composer */}
-        <BentoCard
+        {/* AI Academic Tutor Hero Card */}
+        <Card
           variant="hero"
-          delay={0.04}
-          interactive={false}
+          data-gsap="reveal"
           className="md:col-span-6 xl:col-span-8 p-6 md:p-7 flex flex-col justify-between min-h-[258px]"
         >
-          {/* Restrained ambient cyan/violet glow inside hero card */}
           <div className="pointer-events-none absolute -top-24 -right-24 w-72 h-72 rounded-full bg-focus/12 blur-3xl" />
           <div className="pointer-events-none absolute -bottom-24 left-12 w-64 h-64 rounded-full bg-indigo-500/10 blur-3xl" />
 
@@ -205,10 +287,10 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                   </span>
                 </div>
               </div>
-              <StatusPill tone="muted">
+              <Badge variant="secondary" className="py-1">
                 <Clock size={11} />
                 <span>Focus: {primaryTask.effort_minutes || 45} min</span>
-              </StatusPill>
+              </Badge>
             </div>
 
             <div className="space-y-1.5">
@@ -216,11 +298,11 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                 {primaryTask.title}
               </h3>
               <p className="text-xs text-ink-muted max-w-xl">
-                Ask any syllabus concept, paste a screenshot of an exam question, or upload notes directly to your tutor.
+                Ask any syllabus concept, paste a screenshot of an exam question, or upload notes
+                directly to your tutor.
               </p>
             </div>
 
-            {/* Interactive Quick-Ask Bar (routes prompt straight to AI Academic Tutor) */}
             <form
               onSubmit={(e) => {
                 e.preventDefault();
@@ -228,61 +310,61 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
               }}
               className="relative flex items-center rounded-2xl border border-focus/30 bg-surface/90 dark:bg-canvas/70 focus-within:border-focus focus-within:ring-2 focus-within:ring-focus/15 shadow-sm transition-all"
             >
-              <button
+              <Button
                 type="button"
+                variant="ghost"
+                size="icon"
                 onClick={onNavigateToChat}
                 title="Open AI Tutor to attach images or PDFs"
                 aria-label="Open AI Tutor to attach images or PDFs"
-                className="ml-2 p-2 rounded-lg text-ink-muted hover:text-focus hover:bg-focus/10 transition-colors"
+                className="ml-1.5 text-ink-muted hover:text-focus hover:bg-focus/10"
               >
                 <Paperclip size={15} />
-              </button>
-              <input
+              </Button>
+              <Input
                 type="text"
                 value={quickPrompt}
                 onChange={(e) => setQuickPrompt(e.target.value)}
                 placeholder="Ask your AI Academic Tutor anything..."
-                className="flex-1 py-3 px-2.5 bg-transparent text-sm text-ink placeholder:text-ink-muted/70 focus:outline-none"
+                className="flex-1 h-11 border-0 bg-transparent px-2 focus-visible:ring-0 focus-visible:border-0"
               />
-              <button
-                type="submit"
-                className="mr-2 px-3.5 py-2 rounded-xl bg-focus hover:bg-focus-hover text-white text-xs font-semibold flex items-center gap-1.5 transition-colors shadow-sm"
-              >
+              <Button type="submit" size="sm" className="mr-2 h-8 px-3.5 rounded-xl">
                 <span>Ask</span>
                 <Send size={13} />
-              </button>
+              </Button>
             </form>
           </div>
 
           <div className="relative z-10 flex flex-wrap items-center gap-2 pt-4 mt-4 border-t border-border/60">
-            {[
-              'Explain BCNF vs 3NF',
-              'Quicksort vs Mergesort',
-              'Summarize my syllabus',
-            ].map((chip) => (
-              <button
-                key={chip}
-                type="button"
-                onClick={() => launchTutorWithPrompt(chip)}
-                className="px-3 py-1 rounded-full border border-border bg-surface/60 hover:border-focus/40 hover:text-ink text-[11px] font-medium text-ink-muted transition-colors"
-              >
-                {chip}
-              </button>
-            ))}
-            <button
+            {['Explain BCNF vs 3NF', 'Quicksort vs Mergesort', 'Summarize my syllabus'].map(
+              (chip) => (
+                <Button
+                  key={chip}
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  onClick={() => launchTutorWithPrompt(chip)}
+                  className="rounded-full h-7 px-3 text-[11px] font-medium text-ink-muted hover:text-ink"
+                >
+                  {chip}
+                </Button>
+              )
+            )}
+            <Button
               type="button"
+              variant="link"
               onClick={onNavigateToChat}
-              className="ml-auto text-xs font-semibold text-focus hover:text-focus-hover flex items-center gap-1 transition-colors"
+              className="ml-auto text-xs"
             >
               <span>Full Studio</span>
               <ArrowRight size={13} />
-            </button>
+            </Button>
           </div>
-        </BentoCard>
+        </Card>
 
-        {/* Bento Card: Syllabus Progress Ring */}
-        <BentoCard
-          delay={0.09}
+        {/* Syllabus Progress Card */}
+        <Card
+          data-gsap="reveal"
           className="md:col-span-6 xl:col-span-4 p-6 flex flex-col justify-between min-h-[258px]"
         >
           <div className="flex items-center justify-between">
@@ -292,35 +374,47 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
             <BookOpen size={15} className="text-focus" />
           </div>
 
-          <div className="flex items-center gap-5 my-4">
-            <ProgressRing percent={progressPct} size={104} strokeWidth={8} label="Complete" />
-            <div className="min-w-0 space-y-1.5 flex-1">
-              <p className="font-heading font-bold text-base text-ink truncate">
-                {featuredSubject ? featuredSubject.name : 'Starter Workspace'}
-              </p>
-              <p className="text-xs text-ink-muted leading-relaxed">
-                <span className="font-mono font-semibold text-ink">{completedTopics}</span> of{' '}
-                <span className="font-mono font-semibold text-ink">{totalTopics}</span> topics completed across{' '}
-                <span className="text-ink font-medium">{data?.total_subjects ?? 0}</span> courses.
-              </p>
+          {loading ? (
+            <div className="flex items-center gap-5 my-4">
+              <Skeleton className="h-[104px] w-[104px] rounded-full flex-shrink-0" />
+              <div className="space-y-2 flex-1">
+                <Skeleton className="h-4 w-3/4" />
+                <Skeleton className="h-3 w-full" />
+              </div>
             </div>
-          </div>
+          ) : (
+            <div className="flex items-center gap-5 my-4">
+              <ProgressRing percent={progressPct} size={104} strokeWidth={8} label="Complete" />
+              <div className="min-w-0 space-y-1.5 flex-1">
+                <p className="font-heading font-bold text-base text-ink truncate">
+                  {featuredSubject ? featuredSubject.name : 'Starter Workspace'}
+                </p>
+                <p className="text-xs text-ink-muted leading-relaxed">
+                  <span className="font-mono font-semibold text-ink">{completedTopics}</span> of{' '}
+                  <span className="font-mono font-semibold text-ink">{totalTopics}</span> topics
+                  completed across{' '}
+                  <span className="text-ink font-medium">{data?.total_subjects ?? 0}</span> courses.
+                </p>
+              </div>
+            </div>
+          )}
 
-          <button
+          <Button
             type="button"
+            variant="secondary"
             onClick={onNavigateToSyllabus || onNavigateToPlanner}
-            className="w-full py-2 px-3 rounded-xl border border-border bg-surface-muted/50 hover:bg-surface-muted hover:border-focus/30 text-xs font-semibold text-ink flex items-center justify-between transition-colors"
+            className="w-full justify-between"
           >
             <span>Open Syllabus &amp; Topics</span>
             <ChevronRight size={14} className="text-ink-muted" />
-          </button>
-        </BentoCard>
+          </Button>
+        </Card>
       </div>
 
-      {/* 3. Bento Metrics & Quick Actions Row (4 equal columns on desktop) */}
+      {/* 3. Metrics & Interactive Recharts Row */}
       <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4 md:gap-5">
         {/* Quiz Accuracy */}
-        <BentoCard delay={0.13} className="p-5 flex flex-col justify-between">
+        <Card data-gsap="reveal" className="p-5 flex flex-col justify-between">
           <div className="flex items-center justify-between">
             <span className="text-[11px] font-mono uppercase tracking-[0.1em] text-ink-muted font-semibold">
               Quiz Accuracy
@@ -330,23 +424,27 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
             </div>
           </div>
           <div className="my-4">
-            <p className="font-heading font-bold text-3xl text-ink tracking-tight">
-              <AnimatedNumber value={quizAccuracy} decimals={1} suffix="%" />
-            </p>
+            {loading ? (
+              <Skeleton className="h-9 w-24" />
+            ) : (
+              <p className="font-heading font-bold text-3xl text-ink tracking-tight">
+                <AnimatedNumber value={quizAccuracy} decimals={1} suffix="%" />
+              </p>
+            )}
             <p className="text-[11px] text-ink-muted mt-1">
-              Across <span className="font-mono text-ink font-medium">{totalAttempts}</span> graded quiz attempts
+              Across <span className="font-mono text-ink font-medium">{totalAttempts}</span> graded
+              quiz attempts
             </p>
           </div>
-          <div className="h-1.5 w-full rounded-full bg-surface-muted overflow-hidden">
-            <div
-              className="h-full rounded-full bg-gradient-to-r from-spark to-amber-300 transition-all duration-700"
-              style={{ width: `${Math.max(4, Math.min(100, quizAccuracy))}%` }}
-            />
-          </div>
-        </BentoCard>
+          <Progress
+            value={quizAccuracy}
+            className="h-1.5"
+            indicatorClassName="bg-gradient-to-r from-spark to-amber-300"
+          />
+        </Card>
 
-        {/* Exam Readiness Sparkline */}
-        <BentoCard delay={0.17} className="p-5 flex flex-col justify-between">
+        {/* Exam Readiness (Recharts AreaChart) */}
+        <Card data-gsap="reveal" className="p-5 flex flex-col justify-between">
           <div className="flex items-center justify-between">
             <span className="text-[11px] font-mono uppercase tracking-[0.1em] text-ink-muted font-semibold">
               Exam Readiness
@@ -356,25 +454,65 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
             </div>
           </div>
           <div className="my-2">
-            <SparklineChart points={trendPoints} height={46} />
-            <p className="text-[11px] text-ink-muted mt-1">
-              {performance?.daily_trend?.length
-                ? `Latest trend across ${performance.daily_trend.length} sessions`
-                : 'Complete quizzes to plot your trend'}
+            {loading ? (
+              <Skeleton className="h-16 w-full" />
+            ) : trendData.length >= 2 ? (
+              <div className="h-16 w-full">
+                <ResponsiveContainer width="100%" height="100%">
+                  <AreaChart data={trendData} margin={{ top: 4, right: 4, left: 4, bottom: 0 }}>
+                    <defs>
+                      <linearGradient id="dashReadinessFill" x1="0" y1="0" x2="0" y2="1">
+                        <stop offset="5%" stopColor="var(--color-focus)" stopOpacity={0.35} />
+                        <stop offset="95%" stopColor="var(--color-focus)" stopOpacity={0} />
+                      </linearGradient>
+                    </defs>
+                    <Tooltip
+                      content={
+                        <ChartTooltip
+                          valueFormatter={(val) => `${Number(val).toFixed(1)}%`}
+                          labelFormatter={(lbl) => `Session ${lbl}`}
+                        />
+                      }
+                    />
+                    <Area
+                      type="monotone"
+                      dataKey="score"
+                      name="Score"
+                      stroke="var(--color-focus)"
+                      strokeWidth={2}
+                      fill="url(#dashReadinessFill)"
+                      dot={{ r: 2.5, fill: 'var(--color-focus)' }}
+                      activeDot={{ r: 4, fill: 'var(--color-focus)' }}
+                    />
+                  </AreaChart>
+                </ResponsiveContainer>
+              </div>
+            ) : (
+              <div className="h-16 rounded-xl border border-dashed border-border/80 bg-surface-muted/30 flex items-center justify-center px-3 text-center">
+                <p className="text-[11px] text-ink-muted">
+                  Complete 2+ quizzes to plot your readiness trend.
+                </p>
+              </div>
+            )}
+            <p className="text-[11px] text-ink-muted mt-1.5">
+              {trendData.length > 0
+                ? `Live trend across ${trendData.length} day(s)`
+                : 'Synced directly from graded attempts'}
             </p>
           </div>
-          <button
+          <Button
             type="button"
+            variant="link"
             onClick={onNavigateToReports || onNavigateToAnalytics || onNavigateToQuizzes}
-            className="text-[11px] font-semibold text-focus hover:underline flex items-center gap-1 self-start"
+            className="text-[11px] self-start"
           >
             <span>Readiness Reports</span>
             <ChevronRight size={13} />
-          </button>
-        </BentoCard>
+          </Button>
+        </Card>
 
         {/* Quick Quiz Launcher */}
-        <BentoCard delay={0.21} className="p-5 flex flex-col justify-between">
+        <Card data-gsap="reveal" className="p-5 flex flex-col justify-between">
           <div className="flex items-center justify-between">
             <span className="text-[11px] font-mono uppercase tracking-[0.1em] text-ink-muted font-semibold">
               Quick Quiz
@@ -387,24 +525,20 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
             <p className="font-heading font-bold text-base text-ink">
               {weakTopics.length > 0 ? 'Drill Weak Concepts' : 'Adaptive Practice Drill'}
             </p>
-            <p className="text-xs text-ink-muted">
+            <p className="text-xs text-ink-muted line-clamp-2">
               {weakTopics.length > 0
                 ? `Recommended: ${weakTopics[0].topic_name}`
                 : 'Generate MCQ, True/False, or short-answer drills instantly.'}
             </p>
           </div>
-          <button
-            type="button"
-            onClick={onNavigateToQuizzes}
-            className="w-full py-2 rounded-xl bg-focus hover:bg-focus-hover text-white text-xs font-semibold flex items-center justify-center gap-1.5 transition-colors shadow-sm"
-          >
+          <Button type="button" onClick={onNavigateToQuizzes} className="w-full">
             <span>Launch Quiz</span>
             <ArrowRight size={13} />
-          </button>
-        </BentoCard>
+          </Button>
+        </Card>
 
         {/* Recent PDF Notes */}
-        <BentoCard delay={0.25} className="p-5 flex flex-col justify-between">
+        <Card data-gsap="reveal" className="p-5 flex flex-col justify-between">
           <div className="flex items-center justify-between">
             <span className="text-[11px] font-mono uppercase tracking-[0.1em] text-ink-muted font-semibold">
               Recent Notes
@@ -414,7 +548,12 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
             </span>
           </div>
           <div className="my-3 space-y-1.5">
-            {recentDocs.length > 0 ? (
+            {loading ? (
+              <>
+                <Skeleton className="h-7 w-full" />
+                <Skeleton className="h-7 w-5/6" />
+              </>
+            ) : recentDocs.length > 0 ? (
               recentDocs.map((doc) => (
                 <div
                   key={doc.id}
@@ -435,20 +574,192 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
               </p>
             )}
           </div>
-          <button
+          <Button
             type="button"
+            variant="link"
             onClick={onNavigateToMaterials || onNavigateToChat}
-            className="text-[11px] font-semibold text-focus hover:underline flex items-center gap-1 self-start"
+            className="text-[11px] self-start"
           >
             <span>Manage Materials</span>
             <ChevronRight size={13} />
-          </button>
-        </BentoCard>
+          </Button>
+        </Card>
       </div>
 
-      {/* 4. Lower Row: Adaptive Study Agenda + Weak Topics Radar */}
+      {/* 4. Course Mastery BarChart (Recharts) when courses exist */}
+      {courseChartData.length > 0 && (
+        <Card data-gsap="reveal" className="p-0">
+          <CardHeader className="flex-row items-center justify-between space-y-0 pb-2">
+            <div>
+              <CardTitle>Course Syllabus Completion</CardTitle>
+              <p className="text-[11px] text-ink-muted mt-0.5">
+                Live topic progress across your enrolled courses
+              </p>
+            </div>
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              onClick={onNavigateToAnalytics || onNavigateToSyllabus}
+            >
+              <span>Full Analytics</span>
+              <ChevronRight size={13} />
+            </Button>
+          </CardHeader>
+          <Separator />
+          <CardContent className="pt-4">
+            {hasTopicProgress ? (
+              <div className="h-[190px] w-full">
+                <ResponsiveContainer width="100%" height="100%">
+                  <BarChart data={courseChartData} margin={{ top: 8, right: 12, left: -18, bottom: 0 }}>
+                    <CartesianGrid
+                      strokeDasharray="3 3"
+                      vertical={false}
+                      stroke="var(--color-border)"
+                      opacity={0.5}
+                    />
+                    <XAxis
+                      dataKey="name"
+                      tick={{ fill: 'var(--color-ink-muted)', fontSize: 11 }}
+                      axisLine={false}
+                      tickLine={false}
+                    />
+                    <YAxis
+                      domain={[0, 100]}
+                      tick={{ fill: 'var(--color-ink-muted)', fontSize: 11 }}
+                      axisLine={false}
+                      tickLine={false}
+                      unit="%"
+                    />
+                    <Tooltip
+                      cursor={{ fill: 'var(--color-focus)', opacity: 0.08 }}
+                      content={
+                        <ChartTooltip
+                          labelFormatter={(_, payload) =>
+                            String(payload?.[0]?.payload?.fullName || '')
+                          }
+                          valueFormatter={(val, item) => {
+                            const completed = Number(item.payload?.completed ?? 0);
+                            const total = Number(item.payload?.total ?? 0);
+                            return `${val}% (${completed}/${total} ${total === 1 ? 'topic' : 'topics'})`;
+                          }}
+                        />
+                      }
+                    />
+                    <Bar dataKey="progress" name="Completion" radius={[8, 8, 0, 0]} maxBarSize={52}>
+                      {courseChartData.map((entry, idx) => (
+                        <Cell
+                          key={idx}
+                          fill={
+                            entry.progress >= 75
+                              ? 'var(--color-good)'
+                              : entry.progress >= 35
+                              ? 'var(--color-focus)'
+                              : '#6366f1'
+                          }
+                        />
+                      ))}
+                    </Bar>
+                  </BarChart>
+                </ResponsiveContainer>
+              </div>
+            ) : (
+              <div className="rounded-2xl border border-dashed border-border/80 bg-surface-muted/30 p-6 text-center space-y-2.5">
+                <p className="text-xs text-ink-muted">
+                  No syllabus topics tracked yet across your courses. Add topics to plot live
+                  completion bars here.
+                </p>
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="secondary"
+                  onClick={onNavigateToSyllabus || onNavigateToPlanner}
+                >
+                  Open Syllabus &amp; Topics
+                </Button>
+              </div>
+            )}
+          </CardContent>
+        </Card>
+      )}
+
+      {/* 4.5. Semester Calendar & Today's Section Timetable Widget */}
+      <Card data-gsap="reveal" className="p-5 md:p-6">
+        <div className="flex flex-wrap items-center justify-between gap-3 mb-4">
+          <div className="flex items-center gap-2.5">
+            <div className="h-8 w-8 rounded-xl bg-focus/10 text-focus flex items-center justify-center">
+              <CalendarDays size={15} />
+            </div>
+            <div>
+              <h3 className="font-heading font-bold text-base text-ink leading-tight">
+                Semester Calendar &amp; Today&apos;s Classes
+              </h3>
+              <p className="text-[11px] text-ink-muted">
+                {calendarSummary?.today_day || 'Today'} ·{' '}
+                {calendarSummary?.sections?.[0] || 'Add your section timetable'}
+              </p>
+            </div>
+          </div>
+          <div className="flex items-center gap-2">
+            {calendarSummary?.next_exam && (
+              <Badge variant="destructive" className="font-mono">
+                {calendarSummary.next_exam.title} ·{' '}
+                {calendarSummary.next_exam.days_remaining === 0
+                  ? 'Today'
+                  : `${calendarSummary.next_exam.days_remaining}d left`}
+              </Badge>
+            )}
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              onClick={onNavigateToCalendar}
+            >
+              <span>Open Calendar</span>
+              <ChevronRight size={13} />
+            </Button>
+          </div>
+        </div>
+
+        <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+          {calendarSummary?.today_classes && calendarSummary.today_classes.length > 0 ? (
+            calendarSummary.today_classes.slice(0, 3).map((cls) => (
+              <div
+                key={cls.id}
+                className="rounded-2xl border border-border/70 bg-surface-muted/35 p-3.5 space-y-1"
+              >
+                <div className="flex items-center justify-between text-[10px] font-mono">
+                  <span className="text-focus font-semibold">
+                    {cls.start_time}–{cls.end_time}
+                  </span>
+                  <Badge variant="outline" className="px-1.5 py-0 text-[9px]">
+                    {cls.slot_type}
+                  </Badge>
+                </div>
+                <p className="text-xs font-semibold text-ink truncate">{cls.subject_name}</p>
+                <p className="text-[11px] text-ink-muted truncate font-mono">
+                  {cls.room || cls.section}
+                  {cls.faculty ? ` · ${cls.faculty}` : ''}
+                </p>
+              </div>
+            ))
+          ) : (
+            <div className="md:col-span-3 rounded-2xl border border-dashed border-border/80 bg-surface-muted/25 p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+              <p className="text-xs text-ink-muted">
+                No classes scheduled for {calendarSummary?.today_day || 'today'}. Add your Vignan
+                semester dates and daily section timetable to see live countdowns and classes here.
+              </p>
+              <Button type="button" size="sm" variant="secondary" onClick={onNavigateToCalendar}>
+                Set Up Calendar
+              </Button>
+            </div>
+          )}
+        </div>
+      </Card>
+
+      {/* 5. Lower Row: Adaptive Study Agenda + Priority Weaknesses */}
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 md:gap-5">
-        <BentoCard delay={0.28} className="lg:col-span-7 p-6">
+        <Card data-gsap="reveal" className="lg:col-span-7 p-6">
           <div className="flex items-center justify-between mb-4">
             <div className="flex items-center gap-2.5">
               <div className="h-8 w-8 rounded-xl bg-focus/10 text-focus flex items-center justify-center">
@@ -458,21 +769,24 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                 <h3 className="font-heading font-bold text-base text-ink leading-tight">
                   Adaptive Study Agenda
                 </h3>
-                <p className="text-[11px] text-ink-muted">Live schedule generated from your courses &amp; goals</p>
+                <p className="text-[11px] text-ink-muted">
+                  Live schedule generated from your courses &amp; goals
+                </p>
               </div>
             </div>
-            <button
-              type="button"
-              onClick={onNavigateToPlanner}
-              className="text-xs font-semibold text-focus hover:underline flex items-center gap-1"
-            >
+            <Button type="button" variant="link" onClick={onNavigateToPlanner} className="text-xs">
               <span>Full Planner</span>
               <ChevronRight size={14} />
-            </button>
+            </Button>
           </div>
 
           <div className="space-y-2.5">
-            {planPreviewTasks.length > 0 ? (
+            {loading ? (
+              <>
+                <Skeleton className="h-14 w-full rounded-2xl" />
+                <Skeleton className="h-14 w-full rounded-2xl" />
+              </>
+            ) : planPreviewTasks.length > 0 ? (
               planPreviewTasks.map((task) => (
                 <div
                   key={task.id}
@@ -493,9 +807,9 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                         <span className="text-[10px] font-mono text-ink-muted">
                           {task.scheduled_date || 'Scheduled'}
                         </span>
-                        <span className="text-[10px] font-mono font-semibold px-1.5 py-0.5 rounded bg-surface border border-border text-ink">
+                        <Badge variant="outline" className="px-1.5 py-0 text-[10px] font-mono">
                           {task.task_type || 'STUDY'}
-                        </span>
+                        </Badge>
                       </div>
                       <p className="text-xs md:text-sm font-medium text-ink truncate mt-0.5">
                         {task.title}
@@ -510,39 +824,40 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
             ) : (
               <div className="p-6 rounded-2xl bg-surface-muted/25 border border-dashed border-border text-center space-y-2.5">
                 <p className="text-xs text-ink-muted">No adaptive study plan generated yet.</p>
-                <button
-                  type="button"
-                  onClick={onNavigateToPlanner}
-                  className="px-4 py-1.5 rounded-xl bg-focus text-white text-xs font-semibold hover:bg-focus-hover transition-colors"
-                >
+                <Button type="button" size="sm" onClick={onNavigateToPlanner}>
                   Generate Study Plan
-                </button>
+                </Button>
               </div>
             )}
           </div>
-        </BentoCard>
+        </Card>
 
-        <BentoCard delay={0.32} className="lg:col-span-5 p-6 flex flex-col justify-between">
+        <Card data-gsap="reveal" className="lg:col-span-5 p-6 flex flex-col justify-between">
           <div>
             <div className="flex items-center justify-between mb-4">
-              <div className="flex items-center gap-2">
-                <h3 className="font-heading font-bold text-base text-ink">Priority Weaknesses</h3>
-              </div>
-              <StatusPill tone="weak">
+              <h3 className="font-heading font-bold text-base text-ink">Priority Weaknesses</h3>
+              <Badge variant="destructive">
                 <AlertTriangle size={11} />
                 <span>{weakTopics.length} flagged</span>
-              </StatusPill>
+              </Badge>
             </div>
 
             <div className="space-y-2.5">
-              {weakTopics.length > 0 ? (
+              {loading ? (
+                <>
+                  <Skeleton className="h-14 w-full rounded-2xl" />
+                  <Skeleton className="h-14 w-full rounded-2xl" />
+                </>
+              ) : weakTopics.length > 0 ? (
                 weakTopics.slice(0, 3).map((w, i) => (
                   <div
                     key={i}
                     className="p-3 rounded-2xl bg-weak/5 border border-weak/20 space-y-1"
                   >
                     <div className="flex items-center justify-between gap-2">
-                      <span className="text-xs font-semibold text-ink truncate">{w.topic_name}</span>
+                      <span className="text-xs font-semibold text-ink truncate">
+                        {w.topic_name}
+                      </span>
                       <span className="text-[10px] font-mono font-bold text-weak uppercase flex-shrink-0">
                         {Math.round((w.failure_rate ?? 0) * 100)}% miss
                       </span>
@@ -561,14 +876,15 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
             </div>
           </div>
 
-          <button
+          <Button
             type="button"
+            variant="soft"
             onClick={onNavigateToQuizzes}
-            className="mt-5 w-full py-2.5 rounded-xl border border-focus/30 bg-focus/10 hover:bg-focus hover:text-white text-focus text-xs font-semibold transition-colors"
+            className="mt-5 w-full h-10"
           >
             Generate Remediation Quiz Drill
-          </button>
-        </BentoCard>
+          </Button>
+        </Card>
       </div>
     </div>
   );

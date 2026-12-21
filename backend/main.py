@@ -180,6 +180,7 @@ from backend.routers import (
     diagnostics,
     goals,
     voice,
+    calendar,
 )
 
 app.include_router(auth.router)
@@ -197,6 +198,7 @@ app.include_router(providers.router)
 app.include_router(diagnostics.router)
 app.include_router(goals.router)
 app.include_router(voice.router)
+app.include_router(calendar.router)
 
 
 # Dependency to get DB session
@@ -737,6 +739,22 @@ if dist_dir.exists() and (dist_dir / "index.html").exists():
     assets_dir = dist_dir / "assets"
     if assets_dir.exists():
         app.mount("/assets", StaticFiles(directory=str(assets_dir)), name="frontend_assets")
+
+    icons_dir = dist_dir / "icons"
+    if icons_dir.exists():
+        app.mount("/icons", StaticFiles(directory=str(icons_dir)), name="frontend_icons")
+
+    @app.get("/manifest.webmanifest", include_in_schema=False)
+    def serve_pwa_manifest():
+        return FileResponse(dist_dir / "manifest.webmanifest", media_type="application/manifest+json")
+
+    @app.get("/sw.js", include_in_schema=False)
+    def serve_service_worker():
+        return FileResponse(
+            dist_dir / "sw.js",
+            media_type="application/javascript",
+            headers={"Service-Worker-Allowed": "/", "Cache-Control": "no-cache"},
+        )
 
     @app.get("/app", response_class=FileResponse, tags=["Frontend"])
     @app.get("/app/{full_path:path}", response_class=FileResponse, tags=["Frontend"])

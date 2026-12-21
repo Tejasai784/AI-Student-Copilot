@@ -205,8 +205,45 @@ _BASE_SYSTEM = (
     "You are an AI Academic Tutor helping a university student understand their course material. "
     "Be accurate, educational, and honest. "
     "Never fabricate information. "
-    "If you cite material, only cite what is explicitly provided in the context below."
+    "Use clean Markdown formatting: use headings with a space (e.g. '### Topic'), never wrap headings in bold (**), "
+    "and write simple math/arrows with clean Unicode symbols (e.g. A → B, X → Y, ≤, ≥, ≠) or valid LaTeX ($...$ / $$...$$) for complex equations. "
+    "Write smooth textbook-style prose WITHOUT inserting inline source labels such as (Source 1), (Source 2), [Source 1], or document/chunk IDs."
 )
+
+_INLINE_SOURCE_TAG_RE = re.compile(
+    r"\s*(?:\(\s*Sources?\s+\d+(?:\s*[,;&-]\s*(?:Sources?\s+)?\d+)*\s*\)|\[\s*Sources?\s+\d+(?:\s*[,;&-]\s*(?:Sources?\s+)?\d+)*\s*\])",
+    re.IGNORECASE,
+)
+_BOLD_HEADING_RE = re.compile(r"^(\s*)\*\*\s*(#{1,6})\s*([^\n*]+?)\s*\*\*\s*$", re.MULTILINE)
+_TIGHT_HEADING_RE = re.compile(r"^(\s*)(#{2,6})([^\s#\n])", re.MULTILINE)
+
+
+def clean_tutor_answer_text(text: str) -> str:
+    """Removes inline (Source N) / [Source N] clutter and normalizes malformed headings outside code blocks."""
+    if not text:
+        return text
+    # Split by fenced code blocks so code comments (# ...) and code literals are never altered
+    parts = re.split(r"(```[\s\S]*?```)", text)
+    cleaned_parts: List[str] = []
+    for idx, part in enumerate(parts):
+        if idx % 2 == 1:
+            cleaned_parts.append(part)
+            continue
+        # Further protect inline `code` spans from citation stripping
+        subparts = re.split(r"(`[^`\n]+`)", part)
+        for s_idx, sub in enumerate(subparts):
+            if s_idx % 2 == 1:
+                continue
+            sub = _INLINE_SOURCE_TAG_RE.sub("", sub)
+            sub = _BOLD_HEADING_RE.sub(r"\1\2 \3", sub)
+            sub = _TIGHT_HEADING_RE.sub(r"\1\2 \3", sub)
+            # Clean any space left right before punctuation after stripping (Source N)
+            sub = re.sub(r"[ \t]+([.,;:!?])", r"\1", sub)
+            # Collapse duplicate horizontal spaces on non-indented text
+            sub = re.sub(r"(?<!^)(?<!\n)[ \t]{2,}", " ", sub)
+            subparts[s_idx] = sub
+        cleaned_parts.append("".join(subparts))
+    return "".join(cleaned_parts).strip()
 
 def _build_grounded_prompt(
     query: str,
@@ -222,8 +259,9 @@ def _build_grounded_prompt(
         "1. Think carefully about what the student is asking: syllabus guidance, document details, or general concepts.\n"
         "2. Base your answer primarily on the STUDY MATERIAL provided below whenever it is relevant.\n"
         "3. If the retrieved snippets only partially cover the question or belong to a different topic, state that clearly and provide an accurate general academic explanation instead of refusing.\n"
-        "4. Do NOT fabricate citations or page numbers not present in the context.\n"
-        "5. Structure your answer clearly."
+        "4. Do NOT fabricate facts, page numbers, or filenames not present in the context.\n"
+        "5. Do NOT include inline tags like (Source 1), (Source 2), [Source 1], or a Sources list at the bottom of your answer — the UI tracks references separately.\n"
+        "6. Structure your answer clearly with readable headings (always put a space after ###) and crisp bullet points or tables where helpful."
     )
     syllabus_part = (
         f"STUDENT COURSES & SYLLABUS CONTEXT:\n{syllabus_context}\n\n"
@@ -426,7 +464,7 @@ def get_tutor_response(
                 else _call_llm(user, system)
             )
             return TutorResponse(
-                answer=answer_text,
+                answer=clean_tutor_answer_text(answer_text),
                 source_mode="general" if is_greeting else ("material" if media_parts else "no_material"),
                 sources=list(attached_sources or []),
                 model_used=model_label,
@@ -477,7 +515,7 @@ def get_tutor_response(
         for i, chunk in enumerate(relevant_chunks, 1):
             page = chunk.get("page_number", "?")
             content = chunk.get("content", "").strip()
-            offline_answer += f"**Source {i} (Page {page}):**\n{content}\n\n"
+            offline_answer += f"**Notes Excerpt (Page {page}):**\n{content}\n\n"
         return TutorResponse(
             answer=offline_answer,
             source_mode="offline",
@@ -509,7 +547,7 @@ def get_tutor_response(
             else _call_llm(user, system)
         )
         return TutorResponse(
-            answer=answer_text,
+            answer=clean_tutor_answer_text(answer_text),
             source_mode="material",
             sources=sources,
             model_used=model_label,
@@ -528,7 +566,7 @@ def get_tutor_response(
         for i, chunk in enumerate(relevant_chunks, 1):
             page = chunk.get("page_number", "?")
             content = chunk.get("content", "").strip()
-            fallback_answer += f"**Source {i} (Page {page}):**\n{content}\n\n"
+            fallback_answer += f"**Notes Excerpt (Page {page}):**\n{content}\n\n"
         return TutorResponse(
             answer=fallback_answer,
             source_mode="material",

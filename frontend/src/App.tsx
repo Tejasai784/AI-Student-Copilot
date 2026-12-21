@@ -7,11 +7,11 @@ import { AppShell, NavTab } from './components/layout/AppShell';
 import { DashboardView } from './components/dashboard/DashboardView';
 import { ChatView } from './components/chat/ChatView';
 import { MaterialsView } from './components/materials/MaterialsView';
-import { KnowledgeView } from './components/knowledge/KnowledgeView';
 import { SyllabusView } from './components/syllabus/SyllabusView';
 import { QuizzesView } from './components/quizzes/QuizzesView';
 import { MockExamsView } from './components/mock_exams/MockExamsView';
 import { PlannerView } from './components/planner/PlannerView';
+import { CalendarView } from './components/calendar/CalendarView';
 import { GoalsView } from './components/goals/GoalsView';
 import { WeaknessesView } from './components/weaknesses/WeaknessesView';
 import { AnalyticsView } from './components/analytics/AnalyticsView';
@@ -51,6 +51,7 @@ export const AppContent: React.FC = () => {
               onNavigateToAnalytics={() => setCurrentTab('analytics')}
               onNavigateToReports={() => setCurrentTab('reports')}
               onNavigateToSyllabus={() => setCurrentTab('syllabus')}
+              onNavigateToCalendar={() => setCurrentTab('calendar')}
             />
           )}
 
@@ -64,8 +65,6 @@ export const AppContent: React.FC = () => {
               }}
             />
           )}
-
-          {currentTab === 'knowledge' && <KnowledgeView />}
 
           {currentTab === 'materials' && <MaterialsView />}
 
@@ -81,6 +80,8 @@ export const AppContent: React.FC = () => {
           {currentTab === 'mock_exams' && <MockExamsView />}
 
           {currentTab === 'planner' && <PlannerView />}
+
+          {currentTab === 'calendar' && <CalendarView />}
 
           {currentTab === 'goals' && <GoalsView />}
 
