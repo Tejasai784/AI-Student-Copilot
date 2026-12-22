@@ -162,7 +162,17 @@ def test_document_attachment_extraction_ask_and_history_persistence(isolated_cha
             captured["prompt"] = prompt
             return "3NF removes transitive dependencies so non-prime attributes depend directly on the primary key."
 
-    monkeypatch.setattr(tutor_mod, "get_ai_provider", lambda: _FakeGemini())
+    monkeypatch.setattr(tutor_mod, "get_ai_provider", lambda preferred=None: _FakeGemini())
+    monkeypatch.setattr(
+        tutor_mod.AIProviderManager,
+        "generate_text_with_resilience",
+        lambda self, prompt, system_instruction="", **kwargs: (
+            _FakeGemini().generate_text(prompt, system_instruction, **kwargs),
+            "Gemini",
+            "mock",
+            False,
+        ),
+    )
 
     # Send attachment-only message (empty question)
     ask = client.post(

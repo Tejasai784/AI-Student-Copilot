@@ -49,11 +49,21 @@ export const SettingsView: React.FC = () => {
   const [geminiApiKeyInput, setGeminiApiKeyInput] = useState('');
   const [geminiModelInput, setGeminiModelInput] = useState('');
   const [openaiApiKeyInput, setOpenaiApiKeyInput] = useState('');
+  const [openaiModelInput, setOpenaiModelInput] = useState('');
+  const [preferredProviderInput, setPreferredProviderInput] = useState('openai');
   const [providerMsg, setProviderMsg] = useState<string | null>(null);
   const [saveSuccessMsg, setSaveSuccessMsg] = useState<string | null>(null);
 
   useEffect(() => {
     loadAll();
+    const handler = () => {
+      api
+        .getSettings()
+        .then((stg) => setSettingsData(stg))
+        .catch(() => {});
+    };
+    window.addEventListener('asip-provider-updated', handler);
+    return () => window.removeEventListener('asip-provider-updated', handler);
   }, []);
 
   const loadAll = async () => {
@@ -70,6 +80,8 @@ export const SettingsView: React.FC = () => {
       setTelemetry(tel);
       setAuthUser(me);
       if (tel?.gemini?.model) setGeminiModelInput(tel.gemini.model);
+      if (tel?.openai?.model) setOpenaiModelInput(tel.openai.model);
+      if (tel?.preferred_provider) setPreferredProviderInput(tel.preferred_provider);
     } catch (err) {
       console.error('Failed to load settings:', err);
     } finally {
@@ -103,7 +115,15 @@ export const SettingsView: React.FC = () => {
 
   const handleSaveApiKey = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!geminiApiKeyInput.trim() && !geminiModelInput.trim() && !openaiApiKeyInput.trim()) return;
+    if (
+      !geminiApiKeyInput.trim() &&
+      !geminiModelInput.trim() &&
+      !openaiApiKeyInput.trim() &&
+      !openaiModelInput.trim() &&
+      !preferredProviderInput
+    ) {
+      return;
+    }
     try {
       setSavingKey(true);
       setProviderMsg(null);
@@ -111,14 +131,24 @@ export const SettingsView: React.FC = () => {
         gemini_api_key: geminiApiKeyInput.trim() || undefined,
         gemini_model: geminiModelInput.trim() || undefined,
         openai_api_key: openaiApiKeyInput.trim() || undefined,
+        openai_model: openaiModelInput.trim() || undefined,
+        preferred_provider: preferredProviderInput || undefined,
       });
       setTelemetry(tel);
       setGeminiApiKeyInput('');
       setOpenaiApiKeyInput('');
+      if (tel.preferred_provider) setPreferredProviderInput(tel.preferred_provider);
+      const prefNow = tel.preferred_provider || preferredProviderInput;
+      const openaiOk = tel.openai.connection === 'SUCCESS';
+      const geminiOk = tel.gemini.connection === 'SUCCESS';
+      const activeOk =
+        prefNow === 'openai' ? openaiOk : prefNow === 'gemini' ? geminiOk : openaiOk || geminiOk;
+      const detail =
+        prefNow === 'openai' ? tel.openai.detail || tel.openai.connection : tel.gemini.detail;
       setProviderMsg(
-        tel.gemini.connection === 'SUCCESS'
+        activeOk
           ? `Provider config verified (${tel.active_provider}).`
-          : `Saved settings, but connection reported: ${tel.gemini.detail}`
+          : `Saved settings, but connection reported: ${detail}`
       );
       window.dispatchEvent(new Event('asip-provider-updated'));
     } catch (err: any) {
@@ -166,6 +196,7 @@ export const SettingsView: React.FC = () => {
       setSaveSuccessMsg(null);
       await api.updateSettings(settingsData);
       setSaveSuccessMsg('Learning preferences saved successfully.');
+      window.dispatchEvent(new Event('asip-provider-updated'));
       setTimeout(() => setSaveSuccessMsg(null), 3000);
     } catch (err: any) {
       alert(`Settings update failed: ${err.message}`);
@@ -180,6 +211,10 @@ export const SettingsView: React.FC = () => {
   const isAdmin = (authUser?.role || '').trim().toLowerCase() === 'admin';
   const geminiHealthy =
     !!telemetry && telemetry.gemini.configured && telemetry.gemini.connection === 'SUCCESS';
+  const openaiHealthy =
+    !!telemetry && telemetry.openai.configured && telemetry.openai.connection === 'SUCCESS';
+  const anyOnlineHealthy = geminiHealthy || openaiHealthy;
+  const preferredNow = (telemetry?.preferred_provider || 'auto').toLowerCase();
   const openaiTone: 'good' | 'weak' | 'muted' =
     telemetry?.openai.connection === 'SUCCESS'
       ? 'good'
@@ -204,7 +239,7 @@ export const SettingsView: React.FC = () => {
                 </StatusPill>
               )}
               {telemetry && (
-                <StatusPill tone={geminiHealthy ? 'good' : 'spark'} dot pulse={geminiHealthy}>
+                <StatusPill tone={anyOnlineHealthy ? 'good' : 'spark'} dot pulse={anyOnlineHealthy}>
                   {telemetry.active_provider}
                 </StatusPill>
               )}
@@ -321,6 +356,23 @@ export const SettingsView: React.FC = () => {
 
             <form onSubmit={handleUpdateSettings} className="flex-1 flex flex-col justify-between gap-4 text-xs">
               <div className="space-y-4">
+                <div>
+                  <label className="block font-medium text-ink mb-1.5">
+                    Preferred AI Model (Your Account)
+                  </label>
+                  <select
+                    value={settingsData.preferred_provider || 'auto'}
+                    onChange={(e) =>
+                      setSettingsData({ ...settingsData, preferred_provider: e.target.value })
+                    }
+                    className={inputClass}
+                  >
+                    <option value="auto">Auto (Server Default with Failover)</option>
+                    <option value="openai">OpenAI ({telemetry?.openai.model || 'gpt-4o-mini'})</option>
+                    <option value="gemini">Google Gemini ({telemetry?.gemini.model || 'gemini-3.5-flash-lite'})</option>
+                  </select>
+                </div>
+
                 <div>
                   <label className="block font-medium text-ink mb-1.5">
                     Default Explanation Style
@@ -498,7 +550,7 @@ export const SettingsView: React.FC = () => {
             {providerMsg && (
               <div
                 className={`relative p-3.5 rounded-xl text-xs border flex items-start gap-2 ${
-                  telemetry?.gemini.connection === 'SUCCESS'
+                  providerMsg.includes('verified') || providerMsg.includes('Connected') || providerMsg.includes('Cleared')
                     ? 'bg-good/10 border-good/25 text-good'
                     : 'bg-weak/10 border-weak/25 text-weak'
                 }`}
@@ -515,16 +567,21 @@ export const SettingsView: React.FC = () => {
                   <div className="p-4 rounded-2xl glass-surface border space-y-2 min-w-0">
                     <div className="flex items-start justify-between gap-2">
                       <div className="min-w-0">
-                        <span className="font-heading font-semibold text-sm text-ink block">
-                          Google Gemini
+                        <span className="font-heading font-semibold text-sm text-ink flex items-center gap-2">
+                          <span>Google Gemini</span>
+                          {preferredNow !== 'openai' && (
+                            <span className="text-[9px] font-mono uppercase px-1.5 py-0.5 rounded bg-focus/10 text-focus border border-focus/20">
+                              Primary
+                            </span>
+                          )}
                         </span>
                         <span className="text-[11px] text-ink-muted font-mono break-all">
                           {telemetry.gemini.model}
                         </span>
                       </div>
                       <StatusPill
-                        tone={geminiHealthy ? 'good' : 'weak'}
-                        dot
+                        tone={geminiHealthy ? 'good' : telemetry.gemini.configured ? 'weak' : 'muted'}
+                        dot={telemetry.gemini.configured}
                         pulse={geminiHealthy}
                         className="font-mono uppercase text-[10px] py-0.5 px-2.5 flex-shrink-0"
                       >
@@ -538,12 +595,17 @@ export const SettingsView: React.FC = () => {
                     )}
                   </div>
 
-                  {/* OpenAI Fallback Status */}
+                  {/* OpenAI Status */}
                   <div className="p-4 rounded-2xl glass-surface border space-y-2 min-w-0">
                     <div className="flex items-start justify-between gap-2">
                       <div className="min-w-0">
-                        <span className="font-heading font-semibold text-sm text-ink block">
-                          OpenAI Fallback
+                        <span className="font-heading font-semibold text-sm text-ink flex items-center gap-2">
+                          <span>OpenAI</span>
+                          {preferredNow === 'openai' && (
+                            <span className="text-[9px] font-mono uppercase px-1.5 py-0.5 rounded bg-focus/10 text-focus border border-focus/20">
+                              Primary
+                            </span>
+                          )}
                         </span>
                         <span className="text-[11px] text-ink-muted font-mono break-all">
                           {telemetry.openai.model}
@@ -552,6 +614,7 @@ export const SettingsView: React.FC = () => {
                       <StatusPill
                         tone={openaiTone}
                         dot={openaiTone !== 'muted'}
+                        pulse={openaiHealthy}
                         className="font-mono uppercase text-[10px] py-0.5 px-2.5 flex-shrink-0"
                       >
                         {telemetry.openai.connection ||
@@ -570,7 +633,7 @@ export const SettingsView: React.FC = () => {
                             disabled={savingKey}
                             className="text-[11px] font-semibold text-ink underline hover:text-weak flex-shrink-0 disabled:opacity-50 focus:outline-none focus:ring-2 focus:ring-weak/30 rounded"
                           >
-                            Clear Expired Key
+                            Clear Key
                           </button>
                         )}
                       </div>
@@ -581,9 +644,12 @@ export const SettingsView: React.FC = () => {
                 <div className="glass-surface border rounded-xl px-4 py-2.5 text-[11px] text-ink-muted flex flex-wrap items-center justify-center gap-2 font-mono">
                   <span>Active Provider:</span>
                   <strong className="text-focus">{telemetry.active_provider}</strong>
+                  <span className="text-border">·</span>
+                  <span>Routing:</span>
+                  <strong className="text-ink uppercase">{preferredNow}</strong>
                 </div>
 
-                {/* Configure Gemini & OpenAI Key Form (Admin-only on backend) */}
+                {/* Configure OpenAI & Gemini Key Form (Admin-only on backend) */}
                 {isAdmin ? (
                   <form
                     onSubmit={handleSaveApiKey}
@@ -591,21 +657,49 @@ export const SettingsView: React.FC = () => {
                   >
                     <div className="flex items-center gap-2 text-ink font-semibold">
                       <Key size={14} className="text-focus" />
-                      <span>Update AI Keys &amp; Model (.env)</span>
+                      <span>Primary Provider, API Keys &amp; Models (.env)</span>
+                    </div>
+                    <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                      <div>
+                        <label className="block text-[10px] font-mono uppercase tracking-wider text-ink-muted mb-1">
+                          Primary Provider
+                        </label>
+                        <select
+                          value={preferredProviderInput}
+                          onChange={(e) => setPreferredProviderInput(e.target.value)}
+                          className={inputClass}
+                        >
+                          <option value="openai">OpenAI Primary (Gemini fallback)</option>
+                          <option value="gemini">Gemini Primary (OpenAI fallback)</option>
+                          <option value="auto">Auto (Gemini → OpenAI)</option>
+                        </select>
+                      </div>
+                      <div>
+                        <label className="block text-[10px] font-mono uppercase tracking-wider text-ink-muted mb-1">
+                          OpenAI Model
+                        </label>
+                        <input
+                          type="text"
+                          value={openaiModelInput}
+                          onChange={(e) => setOpenaiModelInput(e.target.value)}
+                          placeholder="gpt-4o-mini"
+                          className={`${inputClass} font-mono`}
+                        />
+                      </div>
                     </div>
                     <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
                       <input
                         type="password"
-                        value={geminiApiKeyInput}
-                        onChange={(e) => setGeminiApiKeyInput(e.target.value)}
-                        placeholder="Paste new GEMINI_API_KEY (optional)"
+                        value={openaiApiKeyInput}
+                        onChange={(e) => setOpenaiApiKeyInput(e.target.value)}
+                        placeholder="Paste OPENAI_API_KEY (sk-...)"
                         className={inputClass}
                       />
                       <input
                         type="password"
-                        value={openaiApiKeyInput}
-                        onChange={(e) => setOpenaiApiKeyInput(e.target.value)}
-                        placeholder="Paste new OPENAI_API_KEY sk-... fallback (optional)"
+                        value={geminiApiKeyInput}
+                        onChange={(e) => setGeminiApiKeyInput(e.target.value)}
+                        placeholder="Paste GEMINI_API_KEY (fallback / optional)"
                         className={inputClass}
                       />
                     </div>

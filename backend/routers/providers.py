@@ -40,17 +40,30 @@ def get_provider_diagnostics(admin_user: User = Depends(require_admin_user)):
         except Exception:
             openai_connection = "FAILED"
 
+    preferred = settings.PREFERRED_PROVIDER
+    active_prov = diag.get("active_provider", "Offline")
+    active_model = diag.get("active_model", settings.GEMINI_MODEL)
+    detail = diag.get("detail", "")
+    if preferred == "openai" and openai_connection == "SUCCESS":
+        active_prov = "OpenAI"
+        active_model = settings.OPENAI_MODEL
+        detail = "OpenAI API connected successfully (primary provider)."
+    elif preferred == "auto" and active_prov == "Offline" and openai_connection == "SUCCESS":
+        active_prov = "OpenAI"
+        active_model = settings.OPENAI_MODEL
+        detail = "OpenAI API connected successfully."
+
     result = {
         "gemini_configured": diag.get("gemini_configured", "NO") == "YES",
         "gemini_connection": diag.get("gemini_connection", "FAILED"),
-        "active_provider": diag.get("active_provider", "Offline"),
-        "active_model": diag.get("active_model", settings.GEMINI_MODEL),
-        "detail": diag.get("detail", ""),
+        "active_provider": active_prov,
+        "active_model": active_model,
+        "detail": detail,
         "fallback_models": settings.GEMINI_FALLBACK_MODELS,
         "openai_configured": openai_key_configured,
         "openai_connection": openai_connection,
         "openai_model": settings.OPENAI_MODEL,
-        "preferred_provider": settings.PREFERRED_PROVIDER,
+        "preferred_provider": preferred,
     }
     return ApiResponse(success=True, data=result)
 
@@ -80,6 +93,7 @@ class ProviderConfigureRequest(BaseModel):
     gemini_api_key: Optional[str] = None
     gemini_model: Optional[str] = None
     openai_api_key: Optional[str] = None
+    openai_model: Optional[str] = None
     preferred_provider: Optional[str] = None
 
 
@@ -100,8 +114,17 @@ def configure_provider_keys(
         updates["GEMINI_MODEL"] = req.gemini_model.strip()
     if req.openai_api_key is not None:
         updates["OPENAI_API_KEY"] = req.openai_api_key.strip()
+    if req.openai_model is not None and req.openai_model.strip():
+        updates["OPENAI_MODEL"] = req.openai_model.strip()
     if req.preferred_provider is not None and req.preferred_provider.strip():
-        updates["PREFERRED_PROVIDER"] = req.preferred_provider.strip().lower()
+        pref = req.preferred_provider.strip().lower()
+        if pref not in {"auto", "openai", "gemini", "offline"}:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="preferred_provider must be one of: auto, openai, gemini, offline.",
+            )
+        updates["PREFERRED_PROVIDER"] = pref
+        updates["AI_PROVIDER"] = pref
 
     if not updates:
         raise HTTPException(
@@ -115,14 +138,34 @@ def configure_provider_keys(
     mgr.openai_circuit.reset()
     mgr.invalidate_telemetry_cache()
     telemetry = mgr.get_telemetry(force_refresh=True)
-    return ApiResponse(
-        success=telemetry["gemini"]["connection"] == "SUCCESS",
-        data=telemetry,
-        message=(
-            "Gemini API connected successfully."
-            if telemetry["gemini"]["connection"] == "SUCCESS"
+    pref_now = telemetry.get("preferred_provider", "auto")
+    openai_ok = telemetry["openai"]["connection"] == "SUCCESS"
+    gemini_ok = telemetry["gemini"]["connection"] == "SUCCESS"
+    if pref_now == "openai":
+        ok = openai_ok
+        msg = (
+            "OpenAI API connected successfully (set as primary)."
+            if openai_ok
+            else f"Configuration saved. OpenAI status: {telemetry['openai']['detail']}"
+        )
+    elif pref_now == "gemini":
+        ok = gemini_ok
+        msg = (
+            "Gemini API connected successfully (set as primary)."
+            if gemini_ok
+            else f"Configuration saved. Gemini status: {telemetry['gemini']['detail']}"
+        )
+    else:
+        ok = openai_ok or gemini_ok
+        msg = (
+            f"Provider connected successfully ({telemetry['active_provider']})."
+            if ok
             else f"Configuration saved. Status: {telemetry['gemini']['detail']}"
-        ),
+        )
+    return ApiResponse(
+        success=ok,
+        data=telemetry,
+        message=msg,
     )
 
 

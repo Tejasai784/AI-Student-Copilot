@@ -430,9 +430,8 @@ class OpenAIProvider(BaseAIProvider):
     ) -> str:
         if not self.is_available():
             raise RuntimeError("OpenAI API key is not configured.")
-        from openai import OpenAI
 
-        client = OpenAI(api_key=self.api_key)
+        client = get_pooled_openai_client(self.api_key, timeout=60.0)
         messages = []
         if system_instruction:
             messages.append({"role": "system", "content": system_instruction})
@@ -456,9 +455,8 @@ class OpenAIProvider(BaseAIProvider):
     ) -> Generator[str, None, None]:
         if not self.is_available():
             raise RuntimeError("OpenAI API key is not configured.")
-        from openai import OpenAI
 
-        client = OpenAI(api_key=self.api_key)
+        client = get_pooled_openai_client(self.api_key, timeout=60.0)
         messages = []
         if system_instruction:
             messages.append({"role": "system", "content": system_instruction})
@@ -630,27 +628,32 @@ class CircuitBreaker:
         self.consecutive_failures = 0
         self.last_failure_time: Optional[float] = None
         self.state = "CLOSED"  # CLOSED | OPEN | HALF_OPEN
+        self.last_error: Optional[str] = None
         self.total_requests = 0
         self.total_failures = 0
         self.latencies: List[float] = []
         self._lock = threading.Lock()
 
-    def trip_open(self) -> None:
+    def trip_open(self, reason: Optional[str] = None) -> None:
         with self._lock:
             self.consecutive_failures = self.failure_threshold
             self.last_failure_time = time.time()
             self.state = "OPEN"
+            if reason is not None:
+                self.last_error = reason
 
     def reset(self) -> None:
         with self._lock:
             self.consecutive_failures = 0
             self.last_failure_time = None
             self.state = "CLOSED"
+            self.last_error = None
 
     def record_success(self, duration_ms: float) -> None:
         with self._lock:
             self.consecutive_failures = 0
             self.state = "CLOSED"
+            self.last_error = None
             self.total_requests += 1
             self.latencies.append(duration_ms)
             if len(self.latencies) > 50:
@@ -725,10 +728,23 @@ class AIProviderManager:
         with self._lock:
             self._telemetry_cache = None
 
+    @staticmethod
+    def _effective_choice(preferred: Optional[str] = None) -> str:
+        """Resolves provider choice so explicit PREFERRED_PROVIDER beats legacy AI_PROVIDER=auto."""
+        if preferred and preferred.strip():
+            return preferred.strip().lower()
+        pref_env = (settings.PREFERRED_PROVIDER or "").strip().lower()
+        ai_env = (os.getenv("AI_PROVIDER") or "").strip().lower()
+        if pref_env and pref_env != "auto":
+            return pref_env
+        if ai_env and ai_env != "auto":
+            return ai_env
+        return pref_env or ai_env or "auto"
+
     def get_active_provider(self, preferred: Optional[str] = None) -> BaseAIProvider:
         """Resolves the active provider respecting configuration and circuit breakers."""
         settings.reload()
-        choice = (preferred or os.getenv("AI_PROVIDER") or settings.PREFERRED_PROVIDER or "auto").strip().lower()
+        choice = self._effective_choice(preferred)
 
         if choice == "gemini":
             gemini = GeminiProvider()
@@ -754,6 +770,14 @@ class AIProviderManager:
 
         return OfflineMockProvider()
 
+    def _resolve_provider_order(self, preferred: Optional[str] = None) -> List[str]:
+        choice = self._effective_choice(preferred)
+        if choice == "offline":
+            return ["offline"]
+        if choice == "openai":
+            return ["openai", "gemini", "offline"]
+        return ["gemini", "openai", "offline"]
+
     def generate_text_with_resilience(
         self,
         prompt: str,
@@ -761,49 +785,65 @@ class AIProviderManager:
         temperature: float = 0.3,
         max_tokens: int = 2000,
         media_parts: Optional[List[Dict[str, Any]]] = None,
+        preferred: Optional[str] = None,
     ) -> Tuple[str, str, str, bool]:
-        """Executes generation with full fallback chain:
+        """Executes generation with configurable primary provider and fallback chain.
 
-        Gemini (with model fallbacks) -> OpenAI -> OfflineMock.
+        Respects PREFERRED_PROVIDER / AI_PROVIDER:
+          - openai -> OpenAI -> Gemini -> OfflineMock
+          - gemini/auto -> Gemini -> OpenAI -> OfflineMock
+          - offline -> OfflineMock
         Returns: (text, provider_name, model_name, is_fallback)
         """
         settings.reload()
+        choice = self._effective_choice(preferred)
+        order = self._resolve_provider_order(preferred)
         extra_kwargs: Dict[str, Any] = {"media_parts": media_parts} if media_parts else {}
+        attempted = 0
 
-        # 1. Try Gemini
-        gemini = GeminiProvider()
-        if gemini.is_available() and self.gemini_circuit.can_attempt():
-            t0 = time.time()
-            try:
-                text = gemini.generate_text(prompt, system_instruction, temperature, max_tokens, **extra_kwargs)
-                duration = (time.time() - t0) * 1000
-                self.gemini_circuit.record_success(duration)
-                return text, "Gemini", gemini.model, False
-            except Exception as exc:
-                self.gemini_circuit.record_failure()
-                logger.warning(f"Gemini provider failed in manager: {exc}. Trying next in chain...")
+        for name in order:
+            if name == "gemini":
+                gemini = GeminiProvider()
+                if gemini.is_available() and self.gemini_circuit.can_attempt():
+                    t0 = time.time()
+                    is_fb = attempted > 0
+                    attempted += 1
+                    try:
+                        text = gemini.generate_text(prompt, system_instruction, temperature, max_tokens, **extra_kwargs)
+                        duration = (time.time() - t0) * 1000
+                        self.gemini_circuit.record_success(duration)
+                        return text, "Gemini", gemini.model, is_fb
+                    except Exception as exc:
+                        self.gemini_circuit.record_failure()
+                        logger.warning(f"Gemini provider failed in manager: {exc}. Trying next in chain...")
 
-        # 2. Try OpenAI (Optional fallback)
-        openai_p = OpenAIProvider()
-        if openai_p.is_available() and self.openai_circuit.can_attempt():
-            t0 = time.time()
-            try:
-                text = openai_p.generate_text(prompt, system_instruction, temperature, max_tokens, **extra_kwargs)
-                duration = (time.time() - t0) * 1000
-                self.openai_circuit.record_success(duration)
-                return text, "OpenAI", openai_p.model, True
-            except Exception as exc:
-                err_str = str(exc).lower()
-                if any(tok in err_str for tok in ("401", "expired", "invalid_api_key", "authentication")):
-                    self.openai_circuit.trip_open()
-                else:
-                    self.openai_circuit.record_failure()
-                logger.warning(f"OpenAI provider failed in manager: {exc}. Falling back to Offline...")
+            elif name == "openai":
+                openai_p = OpenAIProvider()
+                if openai_p.is_available() and self.openai_circuit.can_attempt():
+                    t0 = time.time()
+                    is_fb = attempted > 0
+                    attempted += 1
+                    try:
+                        text = openai_p.generate_text(prompt, system_instruction, temperature, max_tokens, **extra_kwargs)
+                        duration = (time.time() - t0) * 1000
+                        self.openai_circuit.record_success(duration)
+                        return text, "OpenAI", openai_p.model, is_fb
+                    except Exception as exc:
+                        err_str = str(exc).lower()
+                        if any(tok in err_str for tok in ("insufficient_quota", "credit_balance_exhausted")):
+                            self.openai_circuit.trip_open(
+                                "OpenAI API credit balance exhausted (429 insufficient_quota). Add billing credits or switch to Gemini."
+                            )
+                        elif any(tok in err_str for tok in ("401", "expired", "invalid_api_key", "authentication")):
+                            self.openai_circuit.trip_open("OpenAI API key invalid or expired (401).")
+                        else:
+                            self.openai_circuit.record_failure()
+                        logger.warning(f"OpenAI provider failed in manager: {exc}. Trying next in chain...")
 
-        # 3. Fallback to Offline Mock
+        # Fallback to Offline Mock
         offline = OfflineMockProvider()
         text = offline.generate_text(prompt, system_instruction, temperature, max_tokens, **extra_kwargs)
-        return text, "Offline", offline.get_model_name(), True
+        return text, "Offline", offline.get_model_name(), choice != "offline"
 
     def stream_text_with_resilience(
         self,
@@ -815,83 +855,63 @@ class AIProviderManager:
         media_parts: Optional[List[Dict[str, Any]]] = None,
     ) -> Generator[Dict[str, Any], None, None]:
         """
-        Executes streaming token generation with automatic circuit-breaker and mid-stream fallback:
-        Attempts Gemini -> on failure mid-stream emits 'provider_switch' and restarts cleanly with fallback.
-        Yields dicts with:
-          - {"type": "provider_info", "provider": "Gemini", "model": "gemini-2.0-flash"}
-          - {"type": "token", "text": "..."}
-          - {"type": "provider_switch", "from_provider": "Gemini", "to_provider": "Offline", "reason": "...", "action": "restart"}
-          - {"type": "done", "provider": "...", "model": "..."}
+        Executes streaming token generation with configurable primary provider and mid-stream fallback:
+          - openai -> OpenAI -> Gemini -> OfflineMock
+          - gemini/auto -> Gemini -> OpenAI -> OfflineMock
+          - offline -> OfflineMock
         """
         settings.reload()
-        choice = (preferred or os.getenv("AI_PROVIDER") or settings.PREFERRED_PROVIDER or "auto").strip().lower()
+        order = self._resolve_provider_order(preferred)
         extra_kwargs: Dict[str, Any] = {"media_parts": media_parts} if media_parts else {}
 
-        # Step 1: Decide initial provider
-        can_try_gemini = False
-        gemini = GeminiProvider()
-        if choice in ("gemini", "auto") and gemini.is_available() and self.gemini_circuit.can_attempt():
-            can_try_gemini = True
+        candidates: List[Tuple[str, BaseAIProvider]] = []
+        for name in order:
+            if name == "gemini":
+                gemini = GeminiProvider()
+                if gemini.is_available() and self.gemini_circuit.can_attempt():
+                    candidates.append(("Gemini", gemini))
+            elif name == "openai":
+                openai_p = OpenAIProvider()
+                if openai_p.is_available() and self.openai_circuit.can_attempt():
+                    candidates.append(("OpenAI", openai_p))
 
-        can_try_openai = False
-        openai_p = OpenAIProvider()
-        if choice in ("openai", "auto") and openai_p.is_available() and self.openai_circuit.can_attempt():
-            can_try_openai = True
-
-        # Try Gemini stream
-        if can_try_gemini:
+        for idx, (label, prov) in enumerate(candidates):
             t0 = time.time()
             emitted_any = False
-            gemini_model = getattr(gemini, "model", gemini.get_model_name())
+            prov_model = getattr(prov, "model", prov.get_model_name())
+            next_target = candidates[idx + 1][0] if idx + 1 < len(candidates) else "Offline"
             try:
-                yield {"type": "provider_info", "provider": "Gemini", "model": gemini_model}
-                for chunk in gemini.stream_text(prompt, system_instruction, temperature, max_tokens, **extra_kwargs):
+                yield {"type": "provider_info", "provider": label, "model": prov_model}
+                for chunk in prov.stream_text(prompt, system_instruction, temperature, max_tokens, **extra_kwargs):
                     emitted_any = True
                     yield {"type": "token", "text": chunk}
                 duration = (time.time() - t0) * 1000
-                self.gemini_circuit.record_success(duration)
-                yield {"type": "done", "provider": "Gemini", "model": gemini_model}
-                return
-            except Exception as exc:
-                self.gemini_circuit.record_failure()
-                logger.warning(f"Gemini streaming failed (emitted={emitted_any}): {exc}. Triggering provider fallback...")
-                next_target = "OpenAI" if can_try_openai else "Offline"
-                sanitized_err = re.sub(r'AIza[0-9A-Za-z-_]{35}', '[REDACTED]', str(exc))
-                sanitized_err = re.sub(r'key=[^&\s]+', 'key=[REDACTED]', sanitized_err)
-                yield {
-                    "type": "provider_switch",
-                    "from_provider": "Gemini",
-                    "to_provider": next_target,
-                    "reason": sanitized_err,
-                    "action": "restart"
-                }
-
-        # Try OpenAI stream (fallback or primary)
-        if can_try_openai:
-            t0 = time.time()
-            emitted_any = False
-            openai_model = getattr(openai_p, "model", openai_p.get_model_name())
-            try:
-                yield {"type": "provider_info", "provider": "OpenAI", "model": openai_model}
-                for chunk in openai_p.stream_text(prompt, system_instruction, temperature, max_tokens, **extra_kwargs):
-                    emitted_any = True
-                    yield {"type": "token", "text": chunk}
-                duration = (time.time() - t0) * 1000
-                self.openai_circuit.record_success(duration)
-                yield {"type": "done", "provider": "OpenAI", "model": openai_model}
+                if label == "Gemini":
+                    self.gemini_circuit.record_success(duration)
+                else:
+                    self.openai_circuit.record_success(duration)
+                yield {"type": "done", "provider": label, "model": prov_model}
                 return
             except Exception as exc:
                 err_str = str(exc).lower()
-                if any(tok in err_str for tok in ("401", "expired", "invalid_api_key", "authentication")):
-                    self.openai_circuit.trip_open()
+                if label == "Gemini":
+                    self.gemini_circuit.record_failure()
+                elif any(tok in err_str for tok in ("insufficient_quota", "credit_balance_exhausted")):
+                    self.openai_circuit.trip_open(
+                        "OpenAI API credit balance exhausted (429 insufficient_quota). Add billing credits or switch to Gemini."
+                    )
+                elif any(tok in err_str for tok in ("401", "expired", "invalid_api_key", "authentication")):
+                    self.openai_circuit.trip_open("OpenAI API key invalid or expired (401).")
                 else:
                     self.openai_circuit.record_failure()
-                logger.warning(f"OpenAI streaming failed: {exc}. Triggering Offline fallback...")
-                sanitized_err = re.sub(r'sk-[0-9A-Za-z-_]{20,}', '[REDACTED]', str(exc))
+                logger.warning(f"{label} streaming failed (emitted={emitted_any}): {exc}. Triggering provider fallback...")
+                sanitized_err = re.sub(r'AIza[0-9A-Za-z-_]{35}', '[REDACTED]', str(exc))
+                sanitized_err = re.sub(r'key=[^&\s]+', 'key=[REDACTED]', sanitized_err)
+                sanitized_err = re.sub(r'sk-[0-9A-Za-z-_]{20,}', '[REDACTED]', sanitized_err)
                 yield {
                     "type": "provider_switch",
-                    "from_provider": "OpenAI",
-                    "to_provider": "Offline",
+                    "from_provider": label,
+                    "to_provider": next_target,
                     "reason": sanitized_err,
                     "action": "restart"
                 }
@@ -917,7 +937,7 @@ class AIProviderManager:
             openai_p.model,
             self.gemini_circuit.state,
             self.openai_circuit.state,
-            (os.getenv("AI_PROVIDER") or settings.PREFERRED_PROVIDER or "auto").strip().lower(),
+            self._effective_choice(),
         )
 
         now = time.time()
@@ -942,6 +962,10 @@ class AIProviderManager:
             gemini_ok, gemini_msg = gemini.test_connection() if gemini.is_available() else (False, "Not configured")
             openai_ok, openai_msg = openai_p.test_connection() if openai_p.is_available() else (False, "Not configured")
 
+        if openai_ok and self.openai_circuit.state == "OPEN" and self.openai_circuit.last_error:
+            openai_ok = False
+            openai_msg = self.openai_circuit.last_error
+
         active = self.get_active_provider()
 
         payload = {
@@ -961,6 +985,7 @@ class AIProviderManager:
                 "circuit": self.openai_circuit.get_stats(),
             },
             "active_provider": active.get_model_name(),
+            "preferred_provider": self._effective_choice(),
             "timestamp": datetime.now(timezone.utc).isoformat()
         }
         with self._lock:

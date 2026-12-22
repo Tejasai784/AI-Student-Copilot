@@ -38,21 +38,21 @@ const WEEKDAYS = ['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Satur
 const EVENT_TYPES: CalendarEventType[] = ['CLASSWORK', 'EXAM', 'HOLIDAY', 'LAB', 'DEADLINE', 'EVENT'];
 const SLOT_TYPES: TimetableSlotType[] = ['LECTURE', 'LAB', 'TUTORIAL', 'BREAK'];
 
-const EVENT_BADGE_VARIANT: Record<CalendarEventType, 'default' | 'destructive' | 'success' | 'warning' | 'secondary' | 'outline'> = {
+const EVENT_BADGE_VARIANT: Record<CalendarEventType, 'default' | 'destructive' | 'success' | 'orange' | 'warning' | 'secondary' | 'outline'> = {
   EXAM: 'destructive',
   DEADLINE: 'warning',
   HOLIDAY: 'success',
-  CLASSWORK: 'default',
+  CLASSWORK: 'orange',
   LAB: 'outline',
   EVENT: 'secondary',
 };
 
 const EVENT_DOT_CLASS: Record<CalendarEventType, string> = {
   EXAM: 'bg-weak',
-  DEADLINE: 'bg-spark',
+  DEADLINE: 'bg-amber-400',
   HOLIDAY: 'bg-good',
-  CLASSWORK: 'bg-focus',
-  LAB: 'bg-indigo-400',
+  CLASSWORK: 'bg-orange-500',
+  LAB: 'bg-indigo-500',
   EVENT: 'bg-ink-muted',
 };
 

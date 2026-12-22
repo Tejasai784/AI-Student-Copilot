@@ -33,13 +33,13 @@ def test_gemini_key_resolution_and_aliases(monkeypatch):
 
 
 def test_gemini_model_configuration(monkeypatch):
-    """Verify configured model name is gemini-2.0-flash and respects env override."""
+    """Verify configured default model name is gemini-3.5-flash-lite and respects env override."""
     monkeypatch.delenv("GEMINI_MODEL", raising=False)
     monkeypatch.delenv("AI_MODEL", raising=False)
-    assert settings.GEMINI_MODEL == "gemini-2.0-flash"
+    assert settings.GEMINI_MODEL == "gemini-3.5-flash-lite"
 
     provider = GeminiProvider()
-    assert "gemini-2.0-flash" in provider.get_model_name()
+    assert "gemini-3.5-flash-lite" in provider.get_model_name()
 
     # With override
     monkeypatch.setenv("GEMINI_MODEL", "gemini-2.5-flash")

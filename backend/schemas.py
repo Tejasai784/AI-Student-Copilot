@@ -209,6 +209,7 @@ class ChatQueryRequest(BaseModel):
     style: str = "Simple explanation"
     conversation_id: Optional[int] = None
     attachment_ids: List[str] = Field(default_factory=list)
+    preferred_provider: Optional[str] = None
 
 
 class ChatQueryResponse(BaseModel):
@@ -229,6 +230,7 @@ class ChatStreamRequest(BaseModel):
     style: str = "Simple explanation"
     conversation_id: Optional[int] = None
     attachment_ids: List[str] = Field(default_factory=list)
+    preferred_provider: Optional[str] = None
 
 
 class ConversationCreateRequest(BaseModel):
@@ -352,7 +354,9 @@ class QuizGenerateRequest(BaseModel):
     num_questions: int = Field(5, ge=1, le=30)
     difficulty: str = "medium"
     exam_kind: str = "practice"
+    question_types: Optional[List[str]] = None
     time_limit_seconds: Optional[int] = None
+    preferred_provider: Optional[str] = None
 
 
 class ExamQuestionResponse(BaseModel):

@@ -236,6 +236,7 @@ export interface QuizAttempt {
   user_marks: number;
   percentage: number;
   questions_count: number;
+  grounded?: boolean;
   time_spent_seconds?: number;
   time_limit_minutes?: number;
   created_at: string;
@@ -403,6 +404,7 @@ export interface ProviderTelemetry {
     detail?: string;
   };
   active_provider: string;
+  preferred_provider?: string;
 }
 
 export type CalendarEventType = 'CLASSWORK' | 'EXAM' | 'HOLIDAY' | 'LAB' | 'DEADLINE' | 'EVENT';

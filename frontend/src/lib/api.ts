@@ -289,6 +289,7 @@ export const api = {
     topic_name?: string;
     num_questions: number;
     difficulty: string;
+    question_types?: string[];
     time_limit_seconds?: number;
     exam_kind: string;
   }): Promise<QuizAttempt> {
@@ -449,6 +450,7 @@ export const api = {
     gemini_api_key?: string;
     gemini_model?: string;
     openai_api_key?: string;
+    openai_model?: string;
     preferred_provider?: string;
   }): Promise<ProviderTelemetry> {
     const res = await apiFetch(`${API_BASE}/providers/configure`, {

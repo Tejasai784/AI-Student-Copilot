@@ -45,6 +45,8 @@ def start_exam(
     question_types: Optional[List[str]] = None,
     difficulty: str = "medium",
     subject_id: Optional[int] = None,
+    subject_name: Optional[str] = None,
+    syllabus_topics: Optional[List[str]] = None,
     unit_number: Optional[int] = None,
     topic_name: Optional[str] = None,
     time_limit_minutes: Optional[int] = None,
@@ -52,6 +54,7 @@ def start_exam(
     long_marks: float = 5.0,
     title: Optional[str] = None,
     user_id: Optional[int] = None,
+    preferred: Optional[str] = None,
 ) -> ExamAttempt:
     count = validate_positive_int(count, "Number of questions", 1, 20)
     difficulty = validate_difficulty(difficulty)
@@ -64,15 +67,19 @@ def start_exam(
         question_types=question_types,
         difficulty=difficulty,
         subject_id=subject_id,
+        subject_name=subject_name,
+        syllabus_topics=syllabus_topics,
         unit_number=unit_number,
         topic_name=topic_name,
         long_marks=long_marks,
+        preferred=preferred,
     )
     questions = generated["questions"]
     if not questions:
-        raise ValueError("Could not generate questions. Add a subject or study material and try again.")
+        raise RuntimeError("Could not generate real questions from the active AI provider. Please retry or check your API key.")
 
-    kind_label = "Quiz" if exam_kind == "quiz" else "Exam" if exam_kind == "exam" else "Practice"
+    kind_raw = (exam_kind or "practice").upper()
+    kind_label = "Mock Exam" if "MOCK" in kind_raw or kind_raw == "EXAM" else "Quiz"
     return create_exam_attempt(
         db,
         title=title or f"{kind_label} — {difficulty.title()}",

@@ -15,8 +15,9 @@ from backend.schemas import (
     ExamQuestionResponse,
     QuizSubmitRequest,
 )
-from database.models import User, ExamAttempt, ExamQuestion, ExamAnswer
+from database.models import User, ExamAttempt, ExamQuestion, ExamAnswer, Subject, SyllabusTopic
 from services.exam_service import start_exam, submit_exam, get_exam_attempt, attempt_overview, upsert_exam_answer
+from services.llm_client import get_user_preferred_provider
 
 router = APIRouter(prefix="/api/v1/quizzes", tags=["Quizzes & Exams"])
 
@@ -27,19 +28,51 @@ def create_quiz(
     db: Session = Depends(get_db_session),
     user: Optional[User] = Depends(get_optional_current_user)
 ):
-    """Generates practice quiz or exam questions."""
+    """Generates practice quiz or exam questions via the active AI provider."""
     user_id = user.id if user else 1
-    attempt = start_exam(
-        db=db,
-        count=req.num_questions,
-        difficulty=req.difficulty,
-        subject_id=req.subject_id,
-        unit_number=req.unit_number,
-        topic_name=req.topic_name,
-        time_limit_minutes=(req.time_limit_seconds // 60) if req.time_limit_seconds else None,
-        exam_kind=req.exam_kind,
-        user_id=user_id,
-    )
+    subject_name: Optional[str] = None
+    syllabus_topics: List[str] = []
+    if req.subject_id:
+        subj = db.query(Subject).filter(Subject.id == req.subject_id).first()
+        if subj:
+            subject_name = subj.name
+            rows = (
+                db.query(SyllabusTopic.topic_name)
+                .filter(SyllabusTopic.subject_id == subj.id)
+                .order_by(SyllabusTopic.unit_number.asc(), SyllabusTopic.id.asc())
+                .limit(12)
+                .all()
+            )
+            syllabus_topics = [r[0].strip() for r in rows if r[0] and r[0].strip()]
+
+    kind_raw = (req.exam_kind or "practice").upper()
+    kind_label = "Mock Exam" if "MOCK" in kind_raw or kind_raw == "EXAM" else "Practice Quiz"
+    focus_label = req.topic_name.strip() if req.topic_name and req.topic_name.strip() else subject_name
+    title = f"{kind_label} — {focus_label}" if focus_label else f"{kind_label} — {req.difficulty.title()}"
+
+    try:
+        preferred_prov = get_user_preferred_provider(db, user_id, req.preferred_provider)
+        attempt = start_exam(
+            db=db,
+            count=req.num_questions,
+            question_types=req.question_types,
+            difficulty=req.difficulty,
+            subject_id=req.subject_id,
+            subject_name=subject_name,
+            syllabus_topics=syllabus_topics,
+            unit_number=req.unit_number,
+            topic_name=req.topic_name,
+            time_limit_minutes=(req.time_limit_seconds // 60) if req.time_limit_seconds else None,
+            exam_kind=req.exam_kind,
+            title=title,
+            user_id=user_id,
+            preferred=preferred_prov,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc))
+    except RuntimeError as exc:
+        raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=str(exc))
+
     db.commit()
 
     return ApiResponse(

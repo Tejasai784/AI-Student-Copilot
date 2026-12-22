@@ -98,7 +98,7 @@ def test_fastapi_rest_endpoints(client):
     assert res_health.status_code == 200
     data_health = res_health.json()
     assert data_health["status"] == "healthy"
-    assert "ai_providers" in data_health
+    assert data_health["database"] == "connected"
 
     # Dashboard summary endpoint
     res_dash = client.get("/api/dashboard/summary")

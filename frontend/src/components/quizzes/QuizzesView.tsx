@@ -47,6 +47,16 @@ export const QuizzesView: React.FC<QuizzesViewProps> = ({
   const [topicName, setTopicName] = useState(initialTopic || '');
   const [difficulty, setDifficulty] = useState('medium');
   const [numQuestions, setNumQuestions] = useState(5);
+  const [questionTypes, setQuestionTypes] = useState<string[]>(['MCQ', 'TRUE_FALSE', 'SHORT']);
+
+  const toggleQuestionType = (qt: string) => {
+    setQuestionTypes((prev) => {
+      if (prev.includes(qt)) {
+        return prev.length > 1 ? prev.filter((x) => x !== qt) : prev;
+      }
+      return [...prev, qt];
+    });
+  };
 
   // Active quiz session
   const [activeAttempt, setActiveAttempt] = useState<QuizAttempt | null>(null);
@@ -134,6 +144,7 @@ export const QuizzesView: React.FC<QuizzesViewProps> = ({
         topic_name: topicName.trim() || undefined,
         num_questions: numQuestions,
         difficulty,
+        question_types: questionTypes,
         exam_kind: 'PRACTICE_QUIZ',
       });
       // Fetch full details with questions
@@ -340,6 +351,38 @@ export const QuizzesView: React.FC<QuizzesViewProps> = ({
                     </div>
                   </div>
 
+                  <div>
+                    <label className="block text-[11px] font-mono uppercase tracking-wider text-ink-muted mb-1.5">
+                      Question Types
+                    </label>
+                    <div className="flex flex-wrap gap-1.5">
+                      {[
+                        { id: 'MCQ', label: 'MCQ' },
+                        { id: 'TRUE_FALSE', label: 'True/False' },
+                        { id: 'MULTI_SELECT', label: 'Multi-Select' },
+                        { id: 'SHORT', label: 'Short' },
+                        { id: 'LONG', label: 'Long' },
+                        { id: 'CODE', label: 'Code' },
+                      ].map((item) => {
+                        const active = questionTypes.includes(item.id);
+                        return (
+                          <button
+                            key={item.id}
+                            type="button"
+                            onClick={() => toggleQuestionType(item.id)}
+                            className={`px-2.5 py-1 rounded-lg border text-[11px] font-medium transition-all ${
+                              active
+                                ? 'border-focus bg-focus/12 text-focus'
+                                : 'border-border bg-surface/60 text-ink-muted hover:border-focus/40 hover:text-ink'
+                            }`}
+                          >
+                            {item.label}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+
                   <button
                     type="submit"
                     disabled={loading}
@@ -462,6 +505,12 @@ export const QuizzesView: React.FC<QuizzesViewProps> = ({
                         </StatusPill>
                       );
                     })()}
+                    <StatusPill
+                      tone={activeAttempt.grounded ? 'good' : 'muted'}
+                      className="font-mono text-[10px] py-0.5 px-2"
+                    >
+                      {activeAttempt.grounded ? 'Grounded on Notes' : 'AI Subject Knowledge'}
+                    </StatusPill>
                   </div>
                 </div>
 
@@ -564,13 +613,40 @@ export const QuizzesView: React.FC<QuizzesViewProps> = ({
                     {/* Options List */}
                     {opts.length > 0 ? (
                       <div className="space-y-2.5">
+                        {qTypeUpper === 'MULTI_SELECT' && (
+                          <p className="text-[11px] font-mono text-ink-muted">
+                            Select all statements that apply.
+                          </p>
+                        )}
                         {opts.map((opt, oIdx) => {
-                          const isSelected = currentAns === opt;
+                          let multiSelected: string[] = [];
+                          if (qTypeUpper === 'MULTI_SELECT' && currentAns) {
+                            try {
+                              const parsed = JSON.parse(currentAns);
+                              multiSelected = Array.isArray(parsed) ? parsed.map(String) : [currentAns];
+                            } catch {
+                              multiSelected = currentAns.split(',').map((s) => s.trim()).filter(Boolean);
+                            }
+                          }
+                          const isSelected =
+                            qTypeUpper === 'MULTI_SELECT'
+                              ? multiSelected.includes(opt)
+                              : currentAns === opt;
+                          const handleOptionClick = () => {
+                            if (qTypeUpper === 'MULTI_SELECT') {
+                              const next = multiSelected.includes(opt)
+                                ? multiSelected.filter((x) => x !== opt)
+                                : [...multiSelected, opt];
+                              handleSelectAnswer(currentQ.id, JSON.stringify(next));
+                            } else {
+                              handleSelectAnswer(currentQ.id, opt);
+                            }
+                          };
                           return (
                             <button
                               key={oIdx}
                               type="button"
-                              onClick={() => handleSelectAnswer(currentQ.id, opt)}
+                              onClick={handleOptionClick}
                               className={`w-full text-left p-4 rounded-2xl border text-xs font-medium transition-all flex items-center gap-3.5 focus:outline-none focus:ring-2 focus:ring-focus/15 ${
                                 isSelected
                                   ? 'border-focus bg-focus/10 text-ink ring-1 ring-focus/30 shadow-sm'

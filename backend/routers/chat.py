@@ -53,6 +53,7 @@ from services.tutor_service import (
 )
 from rag.retriever import retrieve_chunks, build_context_block, RetrievalResult
 from models.ai_provider import AIProviderManager
+from services.llm_client import get_user_preferred_provider
 from services.chat_attachment_service import (
     save_chat_attachment,
     get_attachment_file_for_user,
@@ -292,6 +293,7 @@ def ask_ai_tutor(
     history_text = _format_recent_history(db, conv.id)
     db_docs = _load_doc_map(db, user_id=user_id)
     syllabus_context = _load_syllabus_context(db, user_id, req.subject_id)
+    preferred_prov = get_user_preferred_provider(db, user_id, req.preferred_provider)
     from rag.vector_store import get_vector_store
     v_store = get_vector_store()
     if v_store.count() == 0:
@@ -310,6 +312,7 @@ def ask_ai_tutor(
         attached_context=attached_bundle["context_text"],
         attached_sources=attached_bundle["sources"],
         media_parts=attached_bundle["media_parts"],
+        preferred=preferred_prov,
     )
 
     citations = [
@@ -361,6 +364,7 @@ async def _stream_chat_events(
     db: Session,
     user_id: int,
     attachment_ids: Optional[List[str]] = None,
+    preferred_provider: Optional[str] = None,
 ) -> AsyncGenerator[dict, None]:
     """Generates SSE events with keepalive, multimodal attachments, and mid-stream fallback."""
     attached_bundle: Dict[str, Any] = {
@@ -415,6 +419,7 @@ async def _stream_chat_events(
     history_text = _format_recent_history(db, conv.id)
     db_docs = _load_doc_map(db, user_id=user_id)
     syllabus_context = _load_syllabus_context(db, user_id, subject_id)
+    preferred_prov = get_user_preferred_provider(db, user_id, preferred_provider)
     conv_id = conv.id
     from rag.vector_store import get_vector_store
     v_store = get_vector_store()
@@ -530,6 +535,7 @@ async def _stream_chat_events(
             system_instruction=system_prompt,
             temperature=0.3,
             max_tokens=2000,
+            preferred=preferred_prov,
             **stream_kwargs,
         )
 
@@ -620,6 +626,7 @@ async def stream_chat_get(
     subject_id: Optional[int] = Query(None),
     style: str = Query("Simple explanation"),
     conversation_id: Optional[int] = Query(None),
+    preferred_provider: Optional[str] = Query(None),
     db: Session = Depends(get_db_session),
     user: Optional[User] = Depends(get_optional_current_user)
 ):
@@ -633,7 +640,8 @@ async def stream_chat_get(
             style=style,
             conversation_id=conversation_id,
             db=db,
-            user_id=user_id
+            user_id=user_id,
+            preferred_provider=preferred_provider,
         ),
         ping=15,
         headers={
@@ -668,6 +676,7 @@ async def stream_chat_post(
             db=db,
             user_id=user_id,
             attachment_ids=body.attachment_ids,
+            preferred_provider=body.preferred_provider,
         ),
         ping=15,
         headers={

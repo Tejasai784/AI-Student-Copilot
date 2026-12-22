@@ -85,12 +85,12 @@ def get_settings_endpoint(
 
 
 class SettingsUpdateRequest(BaseModel):
-    preferred_provider: Optional[str] = "auto"
-    default_answer_style: Optional[str] = "Simple explanation"
-    default_difficulty: Optional[str] = "medium"
-    preferred_session_minutes: Optional[int] = 45
-    weekly_study_hours: Optional[int] = 10
-    theme: Optional[str] = "light"
+    preferred_provider: Optional[str] = None
+    default_answer_style: Optional[str] = None
+    default_difficulty: Optional[str] = None
+    preferred_session_minutes: Optional[int] = None
+    weekly_study_hours: Optional[int] = None
+    theme: Optional[str] = None
 
 
 @router.put("/settings", response_model=ApiResponse[Dict[str, Any]])
@@ -99,12 +99,21 @@ def update_settings_endpoint(
     db: Session = Depends(get_db_session),
     user: Optional[User] = Depends(get_optional_current_user)
 ):
-    """Updates student learning preferences."""
+    """Updates student learning preferences (preserves omitted fields)."""
     user_id = user.id if user else 1
+    pref = None
+    if req.preferred_provider is not None:
+        cleaned_pref = req.preferred_provider.strip().lower()
+        if cleaned_pref not in {"auto", "openai", "gemini"}:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="preferred_provider must be one of: auto, openai, gemini.",
+            )
+        pref = cleaned_pref
     stg = upsert_student_settings(
         db=db,
         user_id=user_id,
-        preferred_provider=req.preferred_provider,
+        preferred_provider=pref,
         default_answer_style=req.default_answer_style,
         default_difficulty=req.default_difficulty,
         preferred_session_minutes=req.preferred_session_minutes,

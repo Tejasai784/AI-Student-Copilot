@@ -57,7 +57,7 @@ def test_design_tokens_configuration():
     css_text = css_file.read_text(encoding="utf-8")
     assert "--color-ink: #14213D;" in css_text
     assert "--color-canvas: #F4F6FA;" in css_text
-    assert "--color-focus: #0F8B8D;" in css_text
+    assert "--color-focus: #4F46E5;" in css_text
     assert ".dark" in css_text
 
     tw_config = FRONTEND_DIR / "tailwind.config.js"

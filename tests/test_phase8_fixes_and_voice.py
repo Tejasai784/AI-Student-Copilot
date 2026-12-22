@@ -567,7 +567,7 @@ def test_tutor_conversational_greeting_syllabus_and_relevance_filtering(isolated
     import services.tutor_service as ts
     captured_prompts = []
 
-    def fake_llm(prompt, system):
+    def fake_llm(prompt, system, **kwargs):
         captured_prompts.append((prompt, system))
         if "STUDENT MESSAGE: Hi" in prompt:
             return ("Hi there! I see you're studying Python, DSA, and DBMS. How can I help?", "mock-gemini")
@@ -576,7 +576,7 @@ def test_tutor_conversational_greeting_syllabus_and_relevance_filtering(isolated
         return ("Photosynthesis converts light energy into chemical energy.", "mock-gemini")
 
     monkeypatch.setattr(ts, "_call_llm", fake_llm)
-    monkeypatch.setattr(ts, "get_ai_provider", lambda: SimpleNamespace(is_available=lambda: True, get_model_name=lambda: "mock-gemini"))
+    monkeypatch.setattr(ts, "get_ai_provider", lambda preferred=None: SimpleNamespace(is_available=lambda: True, get_model_name=lambda: "mock-gemini"))
 
     # 1. Conversational greeting: zero irrelevant TCP citations
     hi_resp = client.post("/api/v1/chat/ask", json={"question": "Hi"})

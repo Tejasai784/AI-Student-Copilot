@@ -155,7 +155,7 @@ class TutorResponse:
     error: Optional[str] = None
 
 
-from models.ai_provider import get_ai_provider, GeminiProvider, OpenAIProvider, OfflineMockProvider
+from models.ai_provider import AIProviderManager, get_ai_provider, GeminiProvider, OpenAIProvider, OfflineMockProvider
 from services.llm_client import llm_available
 
 
@@ -179,22 +179,23 @@ def _call_llm(
     prompt: str,
     system_instruction: str,
     media_parts: Optional[List[Dict[str, Any]]] = None,
+    preferred: Optional[str] = None,
 ) -> tuple[str, str]:
     """
-    Calls the configured active AI provider via get_ai_provider().
+    Calls the configured AI provider respecting optional user preference with automatic fallback.
     Returns (answer_text, model_label) or raises RuntimeError if unavailable or failed.
     """
     settings.reload()
-    provider = get_ai_provider()
-    if isinstance(provider, OfflineMockProvider) or not provider.is_available():
+    manager = AIProviderManager()
+    text, provider_name, model_name, _is_fb = manager.generate_text_with_resilience(
+        prompt=prompt,
+        system_instruction=system_instruction,
+        media_parts=media_parts,
+        preferred=preferred,
+    )
+    if provider_name == "Offline":
         raise RuntimeError("No AI service is configured.")
-    try:
-        kwargs: Dict[str, Any] = {"media_parts": media_parts} if media_parts else {}
-        text = provider.generate_text(prompt, system_instruction=system_instruction, **kwargs)
-        return text, provider.get_model_name()
-    except Exception as exc:
-        logger.warning(f"AI provider generation failed: {exc}")
-        raise RuntimeError(f"AI generation failed: {exc}") from exc
+    return text, f"{provider_name} ({model_name})"
 
 
 # ---------------------------------------------------------------------------
@@ -380,6 +381,7 @@ def get_tutor_response(
     attached_context: Optional[str] = None,
     attached_sources: Optional[List[Dict[str, Any]]] = None,
     media_parts: Optional[List[Dict[str, Any]]] = None,
+    preferred: Optional[str] = None,
 ) -> TutorResponse:
     """
     Main entry point: retrieves relevant chunks then calls the LLM to generate an answer.
@@ -424,7 +426,7 @@ def get_tutor_response(
 
     # 2. Check if LLM is available via unified provider factory
     settings.reload()
-    provider = get_ai_provider()
+    provider = get_ai_provider(preferred=preferred)
     has_llm = not isinstance(provider, OfflineMockProvider) and provider.is_available()
 
     # --- No material matched (greeting, syllabus overview, general concept, or image-only prompt) ---
@@ -459,9 +461,9 @@ def get_tutor_response(
             user = f"RECENT CONVERSATION HISTORY:\n{conversation_history}\n\n{user}"
         try:
             answer_text, model_label = (
-                _call_llm(user, system, media_parts=media_parts)
+                _call_llm(user, system, media_parts=media_parts, preferred=preferred)
                 if media_parts
-                else _call_llm(user, system)
+                else _call_llm(user, system, preferred=preferred)
             )
             return TutorResponse(
                 answer=clean_tutor_answer_text(answer_text),

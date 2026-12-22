@@ -23,9 +23,21 @@ import {
 export const MockExamsView: React.FC = () => {
   const [subjects, setSubjects] = useState<Subject[]>([]);
   const [selectedSubjectId, setSelectedSubjectId] = useState<number | undefined>(undefined);
+  const [topicName, setTopicName] = useState('');
+  const [difficulty, setDifficulty] = useState('hard');
+  const [questionTypes, setQuestionTypes] = useState<string[]>(['MCQ', 'SHORT', 'LONG']);
   const [examDuration, setExamDuration] = useState<number>(30); // minutes
   const [numQuestions, setNumQuestions] = useState<number>(10);
   const [loading, setLoading] = useState(false);
+
+  const toggleQuestionType = (qt: string) => {
+    setQuestionTypes((prev) => {
+      if (prev.includes(qt)) {
+        return prev.length > 1 ? prev.filter((x) => x !== qt) : prev;
+      }
+      return [...prev, qt];
+    });
+  };
 
   // Active exam state
   const [activeExam, setActiveExam] = useState<QuizAttempt | null>(null);
@@ -97,8 +109,10 @@ export const MockExamsView: React.FC = () => {
       setLoading(true);
       const attempt = await api.generateQuiz({
         subject_id: selectedSubjectId,
+        topic_name: topicName.trim() || undefined,
         num_questions: numQuestions,
-        difficulty: 'hard',
+        difficulty,
+        question_types: questionTypes,
         time_limit_seconds: examDuration * 60,
         exam_kind: 'MOCK_EXAM',
       });
@@ -162,7 +176,7 @@ export const MockExamsView: React.FC = () => {
             <div className="flex flex-wrap items-center gap-2">
               {!activeExam && !examResult && (
                 <StatusPill tone="spark" dot>
-                  Strict Timer · Hard Difficulty
+                  Strict Timer · {difficulty.charAt(0).toUpperCase() + difficulty.slice(1)} Difficulty
                 </StatusPill>
               )}
               {activeExam && activeExam.questions && (
@@ -247,7 +261,34 @@ export const MockExamsView: React.FC = () => {
                     </select>
                   </div>
 
-                  <div className="grid grid-cols-2 gap-4">
+                  <div>
+                    <label className="block text-[11px] font-mono uppercase tracking-wider text-ink-muted mb-1.5">
+                      Topic Focus (Optional)
+                    </label>
+                    <input
+                      type="text"
+                      placeholder="e.g. Deadlocks, SQL Joins, Graph Traversal"
+                      value={topicName}
+                      onChange={(e) => setTopicName(e.target.value)}
+                      className="w-full rounded-xl border border-border bg-surface/75 dark:bg-canvas/60 backdrop-blur-sm px-3.5 py-2.5 text-xs text-ink placeholder:text-ink-muted/60 transition-all focus:outline-none focus:border-focus focus:ring-2 focus:ring-focus/15"
+                    />
+                  </div>
+
+                  <div className="grid grid-cols-3 gap-3">
+                    <div>
+                      <label className="block text-[11px] font-mono uppercase tracking-wider text-ink-muted mb-1.5">
+                        Difficulty
+                      </label>
+                      <select
+                        value={difficulty}
+                        onChange={(e) => setDifficulty(e.target.value)}
+                        className="w-full rounded-xl border border-border bg-surface/75 dark:bg-canvas/60 backdrop-blur-sm px-3 py-2.5 text-xs text-ink transition-all focus:outline-none focus:border-focus focus:ring-2 focus:ring-focus/15"
+                      >
+                        <option value="easy">Easy</option>
+                        <option value="medium">Medium</option>
+                        <option value="hard">Hard</option>
+                      </select>
+                    </div>
                     <div>
                       <label className="block text-[11px] font-mono uppercase tracking-wider text-ink-muted mb-1.5">
                         Duration
@@ -255,28 +296,60 @@ export const MockExamsView: React.FC = () => {
                       <select
                         value={examDuration}
                         onChange={(e) => setExamDuration(Number(e.target.value))}
-                        className="w-full rounded-xl border border-border bg-surface/75 dark:bg-canvas/60 backdrop-blur-sm px-3.5 py-2.5 text-xs text-ink transition-all focus:outline-none focus:border-focus focus:ring-2 focus:ring-focus/15"
+                        className="w-full rounded-xl border border-border bg-surface/75 dark:bg-canvas/60 backdrop-blur-sm px-3 py-2.5 text-xs text-ink transition-all focus:outline-none focus:border-focus focus:ring-2 focus:ring-focus/15"
                       >
-                        <option value={15}>15 Minutes</option>
-                        <option value={30}>30 Minutes</option>
-                        <option value={45}>45 Minutes</option>
-                        <option value={60}>60 Minutes</option>
+                        <option value={15}>15 Min</option>
+                        <option value={30}>30 Min</option>
+                        <option value={45}>45 Min</option>
+                        <option value={60}>60 Min</option>
                       </select>
                     </div>
 
                     <div>
                       <label className="block text-[11px] font-mono uppercase tracking-wider text-ink-muted mb-1.5">
-                        Number of Questions
+                        Questions
                       </label>
                       <select
                         value={numQuestions}
                         onChange={(e) => setNumQuestions(Number(e.target.value))}
-                        className="w-full rounded-xl border border-border bg-surface/75 dark:bg-canvas/60 backdrop-blur-sm px-3.5 py-2.5 text-xs text-ink transition-all focus:outline-none focus:border-focus focus:ring-2 focus:ring-focus/15"
+                        className="w-full rounded-xl border border-border bg-surface/75 dark:bg-canvas/60 backdrop-blur-sm px-3 py-2.5 text-xs text-ink transition-all focus:outline-none focus:border-focus focus:ring-2 focus:ring-focus/15"
                       >
-                        <option value={5}>5 Questions</option>
-                        <option value={10}>10 Questions</option>
-                        <option value={15}>15 Questions</option>
+                        <option value={5}>5 Qs</option>
+                        <option value={10}>10 Qs</option>
+                        <option value={15}>15 Qs</option>
                       </select>
+                    </div>
+                  </div>
+
+                  <div>
+                    <label className="block text-[11px] font-mono uppercase tracking-wider text-ink-muted mb-1.5">
+                      Question Mix
+                    </label>
+                    <div className="flex flex-wrap gap-1.5">
+                      {[
+                        { id: 'MCQ', label: 'MCQ' },
+                        { id: 'TRUE_FALSE', label: 'True/False' },
+                        { id: 'MULTI_SELECT', label: 'Multi-Select' },
+                        { id: 'SHORT', label: 'Short' },
+                        { id: 'LONG', label: 'Long' },
+                        { id: 'CODE', label: 'Code' },
+                      ].map((item) => {
+                        const active = questionTypes.includes(item.id);
+                        return (
+                          <button
+                            key={item.id}
+                            type="button"
+                            onClick={() => toggleQuestionType(item.id)}
+                            className={`px-2.5 py-1 rounded-lg border text-[11px] font-medium transition-all ${
+                              active
+                                ? 'border-focus bg-focus/12 text-focus'
+                                : 'border-border bg-surface/60 text-ink-muted hover:border-focus/40 hover:text-ink'
+                            }`}
+                          >
+                            {item.label}
+                          </button>
+                        );
+                      })}
                     </div>
                   </div>
 
@@ -362,6 +435,12 @@ export const MockExamsView: React.FC = () => {
                 </span>
                 <StatusPill tone="muted" className="font-mono text-[10px]">
                   {Object.keys(userAnswers).length} Answered
+                </StatusPill>
+                <StatusPill
+                  tone={activeExam.grounded ? 'good' : 'muted'}
+                  className="font-mono text-[10px]"
+                >
+                  {activeExam.grounded ? 'Grounded on Notes' : 'AI Subject Knowledge'}
                 </StatusPill>
                 {saveStatus !== 'idle' && (
                   <StatusPill
@@ -466,12 +545,38 @@ export const MockExamsView: React.FC = () => {
 
                         {opts.length > 0 ? (
                           <div className="space-y-2.5">
+                            {(q.question_type || '').toUpperCase() === 'MULTI_SELECT' && (
+                              <p className="text-[11px] font-mono text-ink-muted">
+                                Select all statements that apply.
+                              </p>
+                            )}
                             {opts.map((opt, oIdx) => {
-                              const isSelected = currentAns === opt;
+                              const isMulti = (q.question_type || '').toUpperCase() === 'MULTI_SELECT';
+                              let multiSelected: string[] = [];
+                              if (isMulti && currentAns) {
+                                try {
+                                  const parsed = JSON.parse(currentAns);
+                                  multiSelected = Array.isArray(parsed) ? parsed.map(String) : [currentAns];
+                                } catch {
+                                  multiSelected = currentAns.split(',').map((s) => s.trim()).filter(Boolean);
+                                }
+                              }
+                              const isSelected = isMulti ? multiSelected.includes(opt) : currentAns === opt;
+                              const handleClick = () => {
+                                if (isMulti) {
+                                  const next = multiSelected.includes(opt)
+                                    ? multiSelected.filter((x) => x !== opt)
+                                    : [...multiSelected, opt];
+                                  handleSelectAnswer(q.id, JSON.stringify(next));
+                                } else {
+                                  handleSelectAnswer(q.id, opt);
+                                }
+                              };
                               return (
                                 <button
                                   key={oIdx}
-                                  onClick={() => handleSelectAnswer(q.id, opt)}
+                                  type="button"
+                                  onClick={handleClick}
                                   className={`w-full text-left p-4 rounded-2xl border text-xs font-medium transition-all flex items-center gap-3.5 focus:outline-none focus:ring-2 focus:ring-focus/15 ${
                                     isSelected
                                       ? 'border-focus bg-focus/10 text-ink ring-1 ring-focus/30 shadow-sm'

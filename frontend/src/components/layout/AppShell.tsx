@@ -35,6 +35,7 @@ import { AuthUser, StudentProfile } from '../../types';
 import { AuthModal } from '../auth/AuthModal';
 import { RadixTooltip, EASE_OUT_EXPO } from '../ui/Primitives';
 import { useInstallPrompt } from '../../hooks/useInstallPrompt';
+import { ModelSwitcher } from './ModelSwitcher';
 
 export type NavTab =
   | 'dashboard'
@@ -83,7 +84,6 @@ export const AppShell: React.FC<AppShellProps> = ({ currentTab, onSelectTab, chi
   const { theme, toggleTheme } = useTheme();
   const [collapsed, setCollapsed] = useState(false);
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
-  const [providerInfo, setProviderInfo] = useState<string>('Detecting...');
   const [profile, setProfile] = useState<StudentProfile | null>(null);
   const [authUser, setAuthUser] = useState<AuthUser | null>(null);
   const [authModalOpen, setAuthModalOpen] = useState(false);
@@ -99,53 +99,6 @@ export const AppShell: React.FC<AppShellProps> = ({ currentTab, onSelectTab, chi
       setAuthUser(u);
     });
   };
-
-  const refreshProviderBadge = () => {
-    let resolvedTelemetry = false;
-
-    // Fast config check (<5ms) clears "Detecting..." immediately without waiting on remote probes
-    api.getActiveProviderFast()
-      .then((fast) => {
-        if (resolvedTelemetry) return;
-        if (fast.active && !fast.active.startsWith('Offline')) {
-          setProviderInfo(fast.active);
-        } else if (fast.gemini) {
-          setProviderInfo(`Gemini (${fast.gemini_model})`);
-        } else if (fast.openai) {
-          setProviderInfo(`OpenAI (${fast.openai_model})`);
-        } else {
-          setProviderInfo('Offline Mode');
-        }
-      })
-      .catch(() => {
-        // Defer error fallback to live telemetry check below
-      });
-
-    api.getProvidersTelemetry()
-      .then((tel) => {
-        resolvedTelemetry = true;
-        if (tel.gemini?.configured && tel.gemini?.connection === 'SUCCESS') {
-          setProviderInfo(`Gemini (${tel.gemini.model})`);
-        } else if (tel.openai?.configured && tel.openai?.connection === 'SUCCESS') {
-          setProviderInfo(`OpenAI (${tel.openai.model})`);
-        } else if (tel.gemini?.configured) {
-          setProviderInfo(`Gemini Offline (${tel.gemini.connection || 'Check Key'})`);
-        } else {
-          setProviderInfo('Offline Mode');
-        }
-      })
-      .catch(() => {
-        resolvedTelemetry = true;
-        setProviderInfo('Offline Mode');
-      });
-  };
-
-  useEffect(() => {
-    refreshProviderBadge();
-    const handler = () => refreshProviderBadge();
-    window.addEventListener('asip-provider-updated', handler);
-    return () => window.removeEventListener('asip-provider-updated', handler);
-  }, []);
 
   useEffect(() => {
     loadAccountAndProfile();
@@ -215,8 +168,6 @@ export const AppShell: React.FC<AppShellProps> = ({ currentTab, onSelectTab, chi
     },
   ];
 
-  const isOffline = providerInfo.includes('Offline');
-
   return (
     <div className="flex h-[100dvh] w-full bg-canvas ambient-canvas text-ink overflow-hidden font-sans">
       {/* Desktop Linear/Glass Sidebar */}
@@ -232,7 +183,7 @@ export const AppShell: React.FC<AppShellProps> = ({ currentTab, onSelectTab, chi
             onClick={() => onSelectTab('dashboard')}
             className="flex items-center gap-2.5 overflow-hidden text-left group"
           >
-            <div className="h-9 w-9 rounded-xl bg-gradient-to-br from-focus to-indigo-500 flex items-center justify-center text-white shadow-sm flex-shrink-0 ring-1 ring-white/15">
+            <div className="h-9 w-9 rounded-xl bg-gradient-to-br from-focus to-violet-500 flex items-center justify-center text-white shadow-sm flex-shrink-0 ring-1 ring-white/15">
               <Sparkles size={17} />
             </div>
             <AnimatePresence initial={false}>
@@ -410,21 +361,8 @@ export const AppShell: React.FC<AppShellProps> = ({ currentTab, onSelectTab, chi
           </div>
 
           <div className="flex items-center gap-2 md:gap-2.5 flex-shrink-0">
-            {/* Provider Status Pill */}
-            <RadixTooltip content="View or configure AI API keys & model" side="bottom">
-              <button
-                type="button"
-                onClick={() => onSelectTab('settings')}
-                className="hidden sm:flex items-center gap-2 px-3 py-1.5 rounded-full bg-surface/70 border border-border hover:border-focus/40 text-[11px] font-medium text-ink-muted hover:text-ink transition-colors"
-              >
-                <span
-                  className={`h-1.5 w-1.5 rounded-full ${
-                    isOffline ? 'bg-weak' : 'bg-good animate-pulse'
-                  }`}
-                />
-                <span className="truncate max-w-[180px] font-mono">{providerInfo}</span>
-              </button>
-            </RadixTooltip>
+            {/* Per-User AI Model Switcher (OpenAI / Gemini / Auto) */}
+            <ModelSwitcher onOpenSettings={() => onSelectTab('settings')} />
 
             {/* Student Account button */}
             <button
@@ -564,10 +502,12 @@ export const AppShell: React.FC<AppShellProps> = ({ currentTab, onSelectTab, chi
                   <span>Install App to Home Screen</span>
                 </button>
               )}
-              <span className="flex items-center gap-1.5 truncate">
-                <span className={`h-1.5 w-1.5 rounded-full ${isOffline ? 'bg-weak' : 'bg-good'}`} />
-                {providerInfo}
-              </span>
+              <ModelSwitcher
+                onOpenSettings={() => {
+                  setMobileMenuOpen(false);
+                  onSelectTab('settings');
+                }}
+              />
             </div>
           </Dialog.Content>
         </Dialog.Portal>
@@ -578,7 +518,7 @@ export const AppShell: React.FC<AppShellProps> = ({ currentTab, onSelectTab, chi
         onClose={() => setAuthModalOpen(false)}
         onAuthenticated={() => {
           loadAccountAndProfile();
-          refreshProviderBadge();
+          window.dispatchEvent(new Event('asip-provider-updated'));
         }}
       />
 

@@ -71,11 +71,36 @@ def get_gemini_diagnostics() -> Dict[str, str]:
     }
 
 
+def resolve_user_provider(preferred: Optional[str]) -> Optional[str]:
+    """Returns explicit provider ('openai' | 'gemini') or None to use server default."""
+    val = (preferred or "").strip().lower()
+    return val if val in {"openai", "gemini"} else None
+
+
+def get_user_preferred_provider(db: Any, user_id: int, explicit: Optional[str] = None) -> Optional[str]:
+    """Resolves per-request or persisted per-user AI provider choice ('openai' | 'gemini' | None)."""
+    direct = resolve_user_provider(explicit)
+    if direct:
+        return direct
+    if explicit and explicit.strip().lower() == "auto":
+        return None
+    try:
+        from database.academic_crud import get_student_settings
+        stg = get_student_settings(db, user_id=user_id)
+        if stg:
+            return resolve_user_provider(stg.preferred_provider)
+    except Exception:
+        return None
+    return None
+
+
 def call_llm(
     prompt: str,
     system_instruction: str = "",
     preferred: Optional[str] = None,
-    allow_offline: bool = True
+    allow_offline: bool = True,
+    max_tokens: int = 2000,
+    temperature: float = 0.3,
 ) -> Tuple[str, str]:
     """
     Returns (text, model_label) using AIProviderManager with automatic fallback resilience.
@@ -85,12 +110,23 @@ def call_llm(
 
     if order == "offline":
         mock = OfflineMockProvider()
-        return mock.generate_text(prompt, system_instruction=system_instruction), mock.get_model_name()
+        return (
+            mock.generate_text(
+                prompt,
+                system_instruction=system_instruction,
+                temperature=temperature,
+                max_tokens=max_tokens,
+            ),
+            mock.get_model_name(),
+        )
 
     manager = AIProviderManager()
     text, provider_name, model_name, is_fb = manager.generate_text_with_resilience(
         prompt=prompt,
-        system_instruction=system_instruction
+        system_instruction=system_instruction,
+        temperature=temperature,
+        max_tokens=max_tokens,
+        preferred=order,
     )
 
     if not allow_offline and provider_name == "Offline":

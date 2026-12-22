@@ -17,8 +17,8 @@
   --color-surface: #FFFFFF;
   --color-surface-muted: #EAEFF6;
   --color-border: #DCE3EE;
-  --color-focus: #0F8B8D;
-  --color-focus-hover: #0D7577;
+  --color-focus: #4F46E5;
+  --color-focus-hover: #4338CA;
   --color-spark: #F2A93B;
   --color-weak: #D64561;
   --color-good: #3FA66B;
@@ -30,8 +30,8 @@
   --rgb-surface: 255 255 255;
   --rgb-surface-muted: 234 239 246;
   --rgb-border: 220 227 238;
-  --rgb-focus: 15 139 141;
-  --rgb-focus-hover: 13 117 119;
+  --rgb-focus: 79 70 229;
+  --rgb-focus-hover: 67 56 202;
   --rgb-spark: 242 169 59;
   --rgb-weak: 214 69 97;
   --rgb-good: 63 166 107;
@@ -40,10 +40,10 @@
   --glass-bg: rgba(255, 255, 255, 0.78);
   --glass-bg-strong: rgba(255, 255, 255, 0.9);
   --glass-border: rgba(20, 33, 61, 0.08);
-  --ambient-cyan: rgba(15, 139, 141, 0.11);
-  --ambient-violet: rgba(99, 102, 241, 0.09);
+  --ambient-cyan: rgba(79, 70, 229, 0.11);
+  --ambient-violet: rgba(139, 92, 246, 0.09);
   --card-shadow: 0 1px 2px rgba(20, 33, 61, 0.04), 0 8px 24px -12px rgba(20, 33, 61, 0.08);
-  --card-shadow-hover: 0 4px 12px rgba(20, 33, 61, 0.06), 0 16px 36px -14px rgba(15, 139, 141, 0.16);
+  --card-shadow-hover: 0 4px 12px rgba(20, 33, 61, 0.06), 0 16px 36px -14px rgba(79, 70, 229, 0.2);
 }
 
 .dark {
@@ -53,8 +53,8 @@
   --color-surface: #0D1424;
   --color-surface-muted: #141E33;
   --color-border: rgba(255, 255, 255, 0.09);
-  --color-focus: #14B8A6;
-  --color-focus-hover: #2DD4BF;
+  --color-focus: #6366F1;
+  --color-focus-hover: #818CF8;
   --color-spark: #FBBF24;
   --color-weak: #F43F5E;
   --color-good: #22C55E;
@@ -66,8 +66,8 @@
   --rgb-surface: 13 20 36;
   --rgb-surface-muted: 20 30 51;
   --rgb-border: 42 54 84;
-  --rgb-focus: 20 184 166;
-  --rgb-focus-hover: 45 212 191;
+  --rgb-focus: 99 102 241;
+  --rgb-focus-hover: 129 140 248;
   --rgb-spark: 251 191 36;
   --rgb-weak: 244 63 94;
   --rgb-good: 34 197 94;
@@ -76,10 +76,10 @@
   --glass-bg: rgba(13, 20, 36, 0.72);
   --glass-bg-strong: rgba(13, 20, 36, 0.88);
   --glass-border: rgba(255, 255, 255, 0.085);
-  --ambient-cyan: rgba(20, 184, 166, 0.13);
-  --ambient-violet: rgba(99, 102, 241, 0.12);
+  --ambient-cyan: rgba(99, 102, 241, 0.14);
+  --ambient-violet: rgba(168, 85, 247, 0.12);
   --card-shadow: 0 1px 0 rgba(255, 255, 255, 0.04) inset, 0 12px 32px -18px rgba(0, 0, 0, 0.7);
-  --card-shadow-hover: 0 1px 0 rgba(255, 255, 255, 0.08) inset, 0 20px 44px -18px rgba(20, 184, 166, 0.22);
+  --card-shadow-hover: 0 1px 0 rgba(255, 255, 255, 0.08) inset, 0 20px 44px -18px rgba(99, 102, 241, 0.26);
 }
 
 @layer base {
@@ -164,13 +164,13 @@
 .hljs-keyword,
 .hljs-selector-tag,
 .hljs-subst {
-  color: #0d7577;
+  color: #4338ca;
   font-weight: 500;
 }
 .dark .hljs-keyword,
 .dark .hljs-selector-tag,
 .dark .hljs-subst {
-  color: #2dd4bf;
+  color: #818cf8;
 }
 .hljs-string,
 .hljs-attr,
@@ -199,14 +199,14 @@
 .hljs-name,
 .hljs-type,
 .hljs-built_in {
-  color: #4338ca;
+  color: #0284c7;
 }
 .dark .hljs-title,
 .dark .hljs-section,
 .dark .hljs-name,
 .dark .hljs-type,
 .dark .hljs-built_in {
-  color: #818cf8;
+  color: #38bdf8;
 }
 .hljs-deletion {
   color: #be123c;
