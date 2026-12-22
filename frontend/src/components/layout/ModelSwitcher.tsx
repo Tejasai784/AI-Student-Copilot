@@ -255,7 +255,7 @@ export const ModelSwitcher: React.FC<ModelSwitcherProps> = ({ onOpenSettings }) 
                   : 'border border-transparent hover:bg-surface-muted/70'
               }`}
             >
-              <div className="h-7 w-7 rounded-lg bg-indigo-500/12 border border-indigo-500/25 text-indigo-600 dark:text-indigo-400 flex items-center justify-center flex-shrink-0 mt-0.5">
+              <div className="h-7 w-7 rounded-lg bg-violet-500/12 border border-violet-500/25 text-violet-700 dark:text-violet-300 flex items-center justify-center flex-shrink-0 mt-0.5">
                 <Zap size={13} />
               </div>
               <div className="flex-1 min-w-0">
@@ -286,7 +286,7 @@ export const ModelSwitcher: React.FC<ModelSwitcherProps> = ({ onOpenSettings }) 
                   : 'border border-transparent hover:bg-surface-muted/70'
               }`}
             >
-              <div className="h-7 w-7 rounded-lg bg-sky-500/12 border border-sky-500/25 text-sky-600 dark:text-sky-400 flex items-center justify-center flex-shrink-0 mt-0.5">
+              <div className="h-7 w-7 rounded-lg bg-indigo-400/12 border border-indigo-400/25 text-indigo-600 dark:text-indigo-300 flex items-center justify-center flex-shrink-0 mt-0.5">
                 <Sparkles size={13} />
               </div>
               <div className="flex-1 min-w-0">

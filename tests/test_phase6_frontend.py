@@ -55,9 +55,9 @@ def test_design_tokens_configuration():
     css_file = FRONTEND_DIR / "src" / "index.css"
     assert css_file.exists()
     css_text = css_file.read_text(encoding="utf-8")
-    assert "--color-ink: #14213D;" in css_text
-    assert "--color-canvas: #F4F6FA;" in css_text
-    assert "--color-focus: #4F46E5;" in css_text
+    assert "--color-ink: #1E1B3A;" in css_text
+    assert "--color-canvas: #F8F6FC;" in css_text
+    assert "--color-focus: #7C5CBF;" in css_text
     assert ".dark" in css_text
 
     tw_config = FRONTEND_DIR / "tailwind.config.js"

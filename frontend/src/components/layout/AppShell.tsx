@@ -183,7 +183,7 @@ export const AppShell: React.FC<AppShellProps> = ({ currentTab, onSelectTab, chi
             onClick={() => onSelectTab('dashboard')}
             className="flex items-center gap-2.5 overflow-hidden text-left group"
           >
-            <div className="h-9 w-9 rounded-xl bg-gradient-to-br from-focus to-violet-500 flex items-center justify-center text-white shadow-sm flex-shrink-0 ring-1 ring-white/15">
+            <div className="h-9 w-9 rounded-xl bg-gradient-to-br from-[#7C5CBF] to-[#B695E6] flex items-center justify-center text-white shadow-sm flex-shrink-0 ring-1 ring-white/20">
               <Sparkles size={17} />
             </div>
             <AnimatePresence initial={false}>

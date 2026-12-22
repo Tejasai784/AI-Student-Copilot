@@ -11,75 +11,77 @@
 @tailwind utilities;
 
 :root {
-  --color-ink: #14213D;
-  --color-ink-muted: #4B5875;
-  --color-canvas: #F4F6FA;
+  --color-ink: #1E1B3A;
+  --color-ink-muted: #5B5678;
+  --color-canvas: #F8F6FC;
   --color-surface: #FFFFFF;
-  --color-surface-muted: #EAEFF6;
-  --color-border: #DCE3EE;
-  --color-focus: #4F46E5;
-  --color-focus-hover: #4338CA;
-  --color-spark: #F2A93B;
-  --color-weak: #D64561;
-  --color-good: #3FA66B;
+  --color-surface-muted: #F0ECF8;
+  --color-border: #E4DDF2;
+  --color-focus: #7C5CBF;
+  --color-focus-hover: #6A4AAD;
+  --color-spark: #D9953B;
+  --color-weak: #D4587A;
+  --color-good: #439A77;
 
   /* RGB channels so Tailwind v3 opacity modifiers (/10, /45, /70, /80) compile cleanly */
-  --rgb-ink: 20 33 61;
-  --rgb-ink-muted: 75 88 117;
-  --rgb-canvas: 244 246 250;
+  --rgb-ink: 30 27 58;
+  --rgb-ink-muted: 91 86 120;
+  --rgb-canvas: 248 246 252;
   --rgb-surface: 255 255 255;
-  --rgb-surface-muted: 234 239 246;
-  --rgb-border: 220 227 238;
-  --rgb-focus: 79 70 229;
-  --rgb-focus-hover: 67 56 202;
-  --rgb-spark: 242 169 59;
-  --rgb-weak: 214 69 97;
-  --rgb-good: 63 166 107;
+  --rgb-surface-muted: 240 236 248;
+  --rgb-border: 228 221 242;
+  --rgb-focus: 124 92 191;
+  --rgb-focus-hover: 106 74 173;
+  --rgb-spark: 217 149 59;
+  --rgb-weak: 212 88 122;
+  --rgb-good: 67 154 119;
 
-  /* Hybrid Bento + Glass + Linear tokens */
+  /* Soft Violet & Pastel glass tokens */
   --glass-bg: rgba(255, 255, 255, 0.78);
-  --glass-bg-strong: rgba(255, 255, 255, 0.9);
-  --glass-border: rgba(20, 33, 61, 0.08);
-  --ambient-cyan: rgba(79, 70, 229, 0.11);
-  --ambient-violet: rgba(139, 92, 246, 0.09);
-  --card-shadow: 0 1px 2px rgba(20, 33, 61, 0.04), 0 8px 24px -12px rgba(20, 33, 61, 0.08);
-  --card-shadow-hover: 0 4px 12px rgba(20, 33, 61, 0.06), 0 16px 36px -14px rgba(79, 70, 229, 0.2);
+  --glass-bg-strong: rgba(255, 255, 255, 0.88);
+  --glass-border: rgba(124, 92, 191, 0.13);
+  --ambient-cyan: rgba(167, 139, 250, 0.24);
+  --ambient-violet: rgba(240, 171, 252, 0.16);
+  --ambient-periwinkle: rgba(191, 219, 254, 0.22);
+  --card-shadow: 0 1px 2px rgba(30, 27, 58, 0.04), 0 10px 28px -14px rgba(124, 92, 191, 0.14);
+  --card-shadow-hover: 0 6px 16px rgba(30, 27, 58, 0.06), 0 18px 38px -14px rgba(124, 92, 191, 0.24);
 }
 
 .dark {
-  --color-ink: #F1F5F9;
-  --color-ink-muted: #94A3B8;
-  --color-canvas: #070B14;
-  --color-surface: #0D1424;
-  --color-surface-muted: #141E33;
-  --color-border: rgba(255, 255, 255, 0.09);
-  --color-focus: #6366F1;
-  --color-focus-hover: #818CF8;
-  --color-spark: #FBBF24;
-  --color-weak: #F43F5E;
-  --color-good: #22C55E;
+  --color-ink: #F3F0FA;
+  --color-ink-muted: #A9A2C2;
+  --color-canvas: #0E0B1A;
+  --color-surface: #161229;
+  --color-surface-muted: #211B3A;
+  --color-border: rgba(216, 204, 255, 0.11);
+  --color-focus: #9B7EDE;
+  --color-focus-hover: #B49CEE;
+  --color-spark: #F3BA63;
+  --color-weak: #EC7696;
+  --color-good: #5AC196;
 
   /* RGB channels for Tailwind v3 alpha utilities in dark mode */
-  --rgb-ink: 241 245 249;
-  --rgb-ink-muted: 148 163 184;
-  --rgb-canvas: 7 11 20;
-  --rgb-surface: 13 20 36;
-  --rgb-surface-muted: 20 30 51;
-  --rgb-border: 42 54 84;
-  --rgb-focus: 99 102 241;
-  --rgb-focus-hover: 129 140 248;
-  --rgb-spark: 251 191 36;
-  --rgb-weak: 244 63 94;
-  --rgb-good: 34 197 94;
+  --rgb-ink: 243 240 250;
+  --rgb-ink-muted: 169 162 194;
+  --rgb-canvas: 14 11 26;
+  --rgb-surface: 22 18 41;
+  --rgb-surface-muted: 33 27 58;
+  --rgb-border: 62 52 96;
+  --rgb-focus: 155 126 222;
+  --rgb-focus-hover: 180 156 238;
+  --rgb-spark: 243 186 99;
+  --rgb-weak: 236 118 150;
+  --rgb-good: 90 193 150;
 
-  /* Subtle frosted obsidian glass + ambient accents */
-  --glass-bg: rgba(13, 20, 36, 0.72);
-  --glass-bg-strong: rgba(13, 20, 36, 0.88);
-  --glass-border: rgba(255, 255, 255, 0.085);
-  --ambient-cyan: rgba(99, 102, 241, 0.14);
-  --ambient-violet: rgba(168, 85, 247, 0.12);
-  --card-shadow: 0 1px 0 rgba(255, 255, 255, 0.04) inset, 0 12px 32px -18px rgba(0, 0, 0, 0.7);
-  --card-shadow-hover: 0 1px 0 rgba(255, 255, 255, 0.08) inset, 0 20px 44px -18px rgba(99, 102, 241, 0.26);
+  /* Velvety plum glass + soft pastel ambient glow */
+  --glass-bg: rgba(22, 18, 41, 0.74);
+  --glass-bg-strong: rgba(22, 18, 41, 0.88);
+  --glass-border: rgba(216, 204, 255, 0.11);
+  --ambient-cyan: rgba(155, 126, 222, 0.18);
+  --ambient-violet: rgba(217, 119, 240, 0.11);
+  --ambient-periwinkle: rgba(125, 160, 240, 0.12);
+  --card-shadow: 0 1px 0 rgba(255, 255, 255, 0.04) inset, 0 12px 32px -18px rgba(0, 0, 0, 0.72);
+  --card-shadow-hover: 0 1px 0 rgba(255, 255, 255, 0.09) inset, 0 20px 44px -18px rgba(155, 126, 222, 0.28);
 }
 
 @layer base {
@@ -128,14 +130,37 @@
 
   .ambient-canvas {
     background-image:
-      radial-gradient(640px circle at 12% -6%, var(--ambient-cyan), transparent 58%),
-      radial-gradient(560px circle at 92% 4%, var(--ambient-violet), transparent 55%);
+      radial-gradient(680px circle at 10% -4%, var(--ambient-cyan), transparent 58%),
+      radial-gradient(620px circle at 90% 6%, var(--ambient-violet), transparent 56%),
+      radial-gradient(700px circle at 52% 100%, var(--ambient-periwinkle), transparent 60%);
+    background-size: 130% 130%;
+    background-position: 0% 0%;
+    animation: pastelShift 20s ease-in-out infinite alternate;
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    .ambient-canvas {
+      animation: none;
+    }
   }
 
   .tutor-aura {
     background:
-      radial-gradient(460px circle at 50% 42%, var(--ambient-cyan), transparent 65%),
-      radial-gradient(380px circle at 62% 52%, var(--ambient-violet), transparent 68%);
+      radial-gradient(480px circle at 48% 42%, var(--ambient-cyan), transparent 65%),
+      radial-gradient(400px circle at 64% 52%, var(--ambient-violet), transparent 68%),
+      radial-gradient(380px circle at 32% 65%, var(--ambient-periwinkle), transparent 70%);
+  }
+}
+
+@keyframes pastelShift {
+  0% {
+    background-position: 0% 0%;
+  }
+  50% {
+    background-position: 60% 35%;
+  }
+  100% {
+    background-position: 20% 80%;
   }
 }
 
@@ -164,13 +189,13 @@
 .hljs-keyword,
 .hljs-selector-tag,
 .hljs-subst {
-  color: #4338ca;
+  color: #6a4aad;
   font-weight: 500;
 }
 .dark .hljs-keyword,
 .dark .hljs-selector-tag,
 .dark .hljs-subst {
-  color: #818cf8;
+  color: #c4b5fd;
 }
 .hljs-string,
 .hljs-attr,
@@ -199,14 +224,14 @@
 .hljs-name,
 .hljs-type,
 .hljs-built_in {
-  color: #0284c7;
+  color: #4f6ec8;
 }
 .dark .hljs-title,
 .dark .hljs-section,
 .dark .hljs-name,
 .dark .hljs-type,
 .dark .hljs-built_in {
-  color: #38bdf8;
+  color: #a5b4fc;
 }
 .hljs-deletion {
   color: #be123c;
