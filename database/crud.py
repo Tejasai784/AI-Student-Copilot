@@ -635,7 +635,10 @@ def save_memory(
             default_user = ensure_default_user(db)
             user_id = default_user.id if default_user else None
 
-    existing = db.query(Memory).filter(Memory.key == key.strip()).first()
+    mem_q = db.query(Memory).filter(Memory.key == key.strip())
+    if user_id is not None:
+        mem_q = _scope_user(mem_q, Memory.user_id, user_id)
+    existing = mem_q.first()
     if existing:
         existing.value = value.strip()
         existing.memory_type = memory_type
@@ -673,12 +676,15 @@ def get_memories(
         query = query.filter(Memory.memory_type == memory_type)
     if exclude_sensitive:
         query = query.filter(Memory.is_sensitive == False)
-    if user_id:
-        query = query.filter((Memory.user_id == user_id) | (Memory.user_id == None) | (Memory.user_id == 1))
+    if user_id is not None:
+        query = _scope_user(query, Memory.user_id, user_id)
     return query.order_by(Memory.importance.desc(), Memory.created_at.desc()).all()
 
-def delete_memory(db: Session, memory_id: int) -> bool:
-    mem = db.query(Memory).filter(Memory.id == memory_id).first()
+def delete_memory(db: Session, memory_id: int, user_id: Optional[int] = None) -> bool:
+    q = db.query(Memory).filter(Memory.id == memory_id)
+    if user_id is not None:
+        q = _scope_user(q, Memory.user_id, user_id)
+    mem = q.first()
     if mem:
         db.delete(mem)
         db.flush()
@@ -690,12 +696,31 @@ def delete_memory(db: Session, memory_id: int) -> bool:
 # Agent Run & Tool Call & Evaluation CRUD
 # ============================================================================
 
-def create_agent_run(db: Session, agent_name: str, input_query: str, plan_json: Optional[str] = None) -> AgentRun:
+def create_agent_run(
+    db: Session,
+    agent_name: str,
+    input_query: str,
+    plan_json: Optional[str] = None,
+    user_id: Optional[int] = None,
+    conversation_id: Optional[int] = None,
+    lifecycle_state: str = "RECEIVED",
+    correlation_id: Optional[str] = None,
+) -> AgentRun:
+    import json as _json
+    from datetime import datetime, timezone
+    initial_hist = _json.dumps(
+        [{"state": lifecycle_state, "timestamp": datetime.now(timezone.utc).isoformat(), "note": "Run created"}]
+    )
     run = AgentRun(
+        user_id=user_id,
+        conversation_id=conversation_id,
+        correlation_id=correlation_id,
         agent_name=agent_name,
         input_query=input_query,
         plan_json=plan_json,
-        status="RUNNING"
+        status="RUNNING",
+        lifecycle_state=lifecycle_state,
+        state_history_json=initial_hist,
     )
     db.add(run)
     db.flush()
@@ -708,7 +733,9 @@ def finish_agent_run(
     output_result: Optional[str] = None,
     execution_trace_json: Optional[str] = None,
     error_message: Optional[str] = None,
-    retry_count: int = 0
+    retry_count: int = 0,
+    lifecycle_state: Optional[str] = None,
+    verification_json: Optional[str] = None,
 ) -> Optional[AgentRun]:
     run = db.query(AgentRun).filter(AgentRun.id == run_id).first()
     if not run:
@@ -719,6 +746,10 @@ def finish_agent_run(
     run.execution_trace_json = execution_trace_json
     run.error_message = error_message
     run.retry_count = retry_count
+    if lifecycle_state:
+        run.lifecycle_state = lifecycle_state
+    if verification_json is not None:
+        run.verification_json = verification_json
     run.finished_at = utc_now()
     db.flush()
     return run
@@ -730,15 +761,23 @@ def log_tool_call(
     tool_output_json: Optional[str] = None,
     status: str = "SUCCESS",
     execution_time_ms: float = 0.0,
-    agent_run_id: Optional[int] = None
+    agent_run_id: Optional[int] = None,
+    tool_call_id: Optional[str] = None,
+    error_code: Optional[str] = None,
+    idempotency_key: Optional[str] = None,
 ) -> ToolCall:
+    from database.models import utc_now
     tc = ToolCall(
         agent_run_id=agent_run_id,
+        tool_call_id=tool_call_id,
         tool_name=tool_name,
         tool_input_json=tool_input_json,
         tool_output_json=tool_output_json,
         status=status,
-        execution_time_ms=execution_time_ms
+        error_code=error_code,
+        idempotency_key=idempotency_key,
+        execution_time_ms=execution_time_ms,
+        completed_at=utc_now(),
     )
     db.add(tc)
     db.flush()
@@ -769,8 +808,9 @@ def save_evaluation(
     db.flush()
     return ev
 
-def get_agent_runs(db: Session, limit: int = 20) -> List[AgentRun]:
-    return db.query(AgentRun).order_by(AgentRun.started_at.desc()).limit(limit).all()
+def get_agent_runs(db: Session, limit: int = 20, user_id: Optional[int] = None) -> List[AgentRun]:
+    q = _scope_user(db.query(AgentRun), AgentRun.user_id, user_id)
+    return q.order_by(AgentRun.started_at.desc()).limit(limit).all()
 
 
 # ============================================================================

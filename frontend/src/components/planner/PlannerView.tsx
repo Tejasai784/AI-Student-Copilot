@@ -2,10 +2,12 @@ import React, { useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import {
   AlertTriangle,
+  Bell,
   Calendar,
   CheckCircle2,
   Circle,
   Clock,
+  Download,
   RefreshCw,
   Sparkles,
   X,
@@ -43,13 +45,51 @@ export const PlannerView: React.FC = () => {
     retry: 1,
   });
 
+  const { data: sessionBundle } = useQuery({
+    queryKey: ['study-sessions'],
+    queryFn: () => api.getStudySessions(),
+    retry: 1,
+  });
+
+  const { data: reminders = [] } = useQuery({
+    queryKey: ['study-reminders'],
+    queryFn: () => api.getReminders('PENDING'),
+    retry: 1,
+  });
+
   const handleToggleTask = async (taskId: number) => {
     try {
       setErrorMsg(null);
       await api.toggleStudyTask(taskId);
-      await queryClient.invalidateQueries({ queryKey: ['study-plan'] });
+      await Promise.all([
+        queryClient.invalidateQueries({ queryKey: ['study-plan'] }),
+        queryClient.invalidateQueries({ queryKey: ['study-sessions'] }),
+      ]);
     } catch (err: any) {
       setErrorMsg(`Toggle failed: ${err.message}`);
+    }
+  };
+
+  const handleSessionStatus = async (sessionId: number, statusVal: 'COMPLETED' | 'MISSED' | 'PLANNED') => {
+    try {
+      setErrorMsg(null);
+      await api.updateStudySession(sessionId, { status: statusVal });
+      await Promise.all([
+        queryClient.invalidateQueries({ queryKey: ['study-sessions'] }),
+        queryClient.invalidateQueries({ queryKey: ['study-plan'] }),
+        queryClient.invalidateQueries({ queryKey: ['study-reminders'] }),
+      ]);
+    } catch (err: any) {
+      setErrorMsg(`Session update failed: ${err.message}`);
+    }
+  };
+
+  const handleDismissReminder = async (reminderId: number) => {
+    try {
+      await api.updateReminderStatus(reminderId, 'DISMISSED');
+      await queryClient.invalidateQueries({ queryKey: ['study-reminders'] });
+    } catch {
+      // ignore
     }
   };
 
@@ -341,6 +381,118 @@ export const PlannerView: React.FC = () => {
                   </BentoCard>
                 );
               })}
+
+              {/* Conflict-Checked Timed Study Sessions & Verified Hours */}
+              {sessionBundle && sessionBundle.sessions.length > 0 && (
+                <BentoCard delay={0.18} interactive={false} className="p-5 md:p-6 space-y-4">
+                  <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border/70 pb-3">
+                    <div>
+                      <h3 className="font-heading font-bold text-sm md:text-base text-ink">
+                        Timed Study Sessions
+                      </h3>
+                      <p className="text-[11px] text-ink-muted">
+                        Planned {sessionBundle.hours_summary.planned_hours}h · Completed{' '}
+                        {sessionBundle.hours_summary.completed_hours}h · Remaining{' '}
+                        {sessionBundle.hours_summary.remaining_hours}h
+                        {sessionBundle.hours_summary.missed_hours > 0
+                          ? ` · Missed ${sessionBundle.hours_summary.missed_hours}h`
+                          : ''}
+                      </p>
+                    </div>
+                    <a
+                      href={api.getRemindersIcsUrl()}
+                      className="px-3 py-1.5 rounded-xl border border-border bg-surface hover:border-focus/40 text-xs font-semibold text-ink inline-flex items-center gap-1.5"
+                    >
+                      <Download size={13} className="text-focus" />
+                      <span>Export .ics</span>
+                    </a>
+                  </div>
+
+                  <div className="space-y-2 max-h-80 overflow-y-auto pr-1">
+                    {sessionBundle.sessions.map((sess) => {
+                      const isDone = sess.status === 'COMPLETED';
+                      const isMissed = sess.status === 'MISSED';
+                      return (
+                        <div
+                          key={sess.id}
+                          className={`p-3 rounded-2xl border flex flex-wrap items-center justify-between gap-3 text-xs ${
+                            isDone
+                              ? 'bg-good/5 border-good/25'
+                              : isMissed
+                              ? 'bg-weak/5 border-weak/25'
+                              : 'bg-surface/60 border-border/80'
+                          }`}
+                        >
+                          <div className="min-w-0 flex-1">
+                            <p className={`font-semibold truncate ${isDone ? 'line-through text-ink-muted' : 'text-ink'}`}>
+                              {sess.topic_name}
+                            </p>
+                            <p className="text-[11px] font-mono text-ink-muted">
+                              {sess.session_date} · {sess.start_time}–{sess.end_time} ({sess.duration_minutes}m) · {sess.status}
+                            </p>
+                          </div>
+                          <div className="flex items-center gap-1.5">
+                            {sess.status !== 'COMPLETED' && (
+                              <button
+                                type="button"
+                                onClick={() => void handleSessionStatus(sess.id, 'COMPLETED')}
+                                className="px-2.5 py-1 rounded-lg bg-good/15 hover:bg-good/25 text-good font-semibold text-[11px]"
+                              >
+                                Complete
+                              </button>
+                            )}
+                            {sess.status === 'PLANNED' && (
+                              <button
+                                type="button"
+                                onClick={() => void handleSessionStatus(sess.id, 'MISSED')}
+                                className="px-2.5 py-1 rounded-lg bg-weak/10 hover:bg-weak/20 text-weak font-semibold text-[11px]"
+                              >
+                                Mark Missed
+                              </button>
+                            )}
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                </BentoCard>
+              )}
+
+              {/* Upcoming Persisted Reminders */}
+              {reminders.length > 0 && (
+                <BentoCard delay={0.22} interactive={false} className="p-5 md:p-6 space-y-3">
+                  <div className="flex items-center justify-between border-b border-border/70 pb-2.5">
+                    <div className="flex items-center gap-2">
+                      <Bell size={15} className="text-focus" />
+                      <h3 className="font-heading font-bold text-sm text-ink">
+                        Active Study Reminders ({reminders.length})
+                      </h3>
+                    </div>
+                  </div>
+                  <div className="space-y-2 max-h-56 overflow-y-auto">
+                    {reminders.slice(0, 8).map((rem) => (
+                      <div
+                        key={rem.id}
+                        className="p-3 rounded-xl bg-canvas/60 border border-border/70 flex items-center justify-between gap-2 text-xs"
+                      >
+                        <div className="min-w-0">
+                          <p className="font-medium text-ink truncate">{rem.title}</p>
+                          <p className="text-[10px] font-mono text-ink-muted">
+                            {new Date(rem.remind_at).toLocaleString()}
+                          </p>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => void handleDismissReminder(rem.id)}
+                          className="text-[11px] font-semibold text-ink-muted hover:text-ink px-2 py-1 rounded-lg border border-border/60"
+                        >
+                          Dismiss
+                        </button>
+                      </div>
+                    ))}
+                  </div>
+                </BentoCard>
+              )}
             </div>
           </div>
         )}

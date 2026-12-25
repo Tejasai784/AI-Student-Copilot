@@ -111,12 +111,46 @@ def _ensure_additive_columns() -> None:
     """Safely adds additive columns to pre-existing tables without dropping data."""
     try:
         insp = inspect(engine)
-        if "document_chunks" in insp.get_table_names():
-            cols = {c["name"] for c in insp.get_columns("document_chunks")}
-            if "embedding_json" not in cols:
-                with engine.begin() as conn:
-                    conn.execute(text("ALTER TABLE document_chunks ADD COLUMN embedding_json TEXT"))
-                logger.info("Added additive column document_chunks.embedding_json.")
+        table_names = set(insp.get_table_names())
+        additive_specs = {
+            "document_chunks": [
+                ("embedding_json", "TEXT"),
+            ],
+            "student_settings": [
+                ("timezone", "VARCHAR(60) DEFAULT 'Asia/Kolkata' NOT NULL"),
+                ("daily_max_study_hours", "FLOAT DEFAULT 6.0 NOT NULL"),
+                ("preferred_study_windows_json", "TEXT"),
+                ("auto_approve_routine_writes", "BOOLEAN DEFAULT FALSE NOT NULL"),
+            ],
+            "agent_runs": [
+                ("user_id", "INTEGER"),
+                ("conversation_id", "INTEGER"),
+                ("correlation_id", "VARCHAR(64)"),
+                ("lifecycle_state", "VARCHAR(40) DEFAULT 'RECEIVED' NOT NULL"),
+                ("state_history_json", "TEXT"),
+                ("verification_json", "TEXT"),
+            ],
+            "tool_calls": [
+                ("tool_call_id", "VARCHAR(80)"),
+                ("error_code", "VARCHAR(60)"),
+                ("idempotency_key", "VARCHAR(120)"),
+                ("completed_at", "TIMESTAMP"),
+            ],
+        }
+        for table, cols_to_add in additive_specs.items():
+            if table not in table_names:
+                continue
+            existing = {c["name"] for c in insp.get_columns(table)}
+            for col_name, col_ddl in cols_to_add:
+                if col_name not in existing:
+                    ddl = col_ddl
+                    if IS_SQLITE and "BOOLEAN DEFAULT FALSE" in ddl:
+                        ddl = ddl.replace("BOOLEAN DEFAULT FALSE", "BOOLEAN DEFAULT 0")
+                    if IS_SQLITE and ddl == "TIMESTAMP":
+                        ddl = "DATETIME"
+                    with engine.begin() as conn:
+                        conn.execute(text(f"ALTER TABLE {table} ADD COLUMN {col_name} {ddl}"))
+                    logger.info(f"Added additive column {table}.{col_name}.")
     except Exception as e:
         logger.warning(f"Additive schema check skipped: {e}")
 

@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 import asyncio
+import queue
 import anyio
 from typing import List, Dict, Any, Optional, AsyncGenerator
 from fastapi import APIRouter, Depends, HTTPException, status, Request, Query, UploadFile, File
@@ -53,6 +54,8 @@ from services.tutor_service import (
 )
 from rag.retriever import retrieve_chunks, build_context_block, RetrievalResult
 from models.ai_provider import AIProviderManager
+from agents.orchestrator import get_agent_orchestrator
+from services.agent_execution_service import should_use_agent_workflow
 from services.llm_client import get_user_preferred_provider
 from services.chat_attachment_service import (
     save_chat_attachment,
@@ -272,6 +275,8 @@ def ask_ai_tutor(
     conv = None
     if req.conversation_id:
         conv = get_conversation_by_id(db, req.conversation_id)
+        if conv and not (conv.user_id == user_id or (user_id == 1 and conv.user_id is None)):
+            conv = None
     if not conv:
         title_seed = question_text if question_text else (attached_meta[0]["filename"] if attached_meta else "Academic Chat")
         conv = create_conversation(
@@ -299,6 +304,73 @@ def ask_ai_tutor(
     if v_store.count() == 0:
         v_store.hydrate_from_db(db)
     db.commit()
+
+    # 2B. Route multi-step / planning / adaptive / tool requests via Autonomous Agent 3.0
+    use_agent = req.agent_mode if req.agent_mode is not None else should_use_agent_workflow(question_text)
+    if use_agent:
+        res = get_agent_orchestrator().run_v3(
+            db,
+            user_id=user_id,
+            query=question_text,
+            conversation_id=conv.id,
+            subject_id=req.subject_id,
+            preferred_provider=preferred_prov,
+            auto_approve=req.auto_approve,
+            media_parts=attached_bundle["media_parts"],
+            attachment_text=attached_bundle["context_text"],
+        )
+        agent_citations = [
+            CitationItem(
+                document_name=c.get("filename") or "Study Material",
+                page_number=c.get("page_number") if isinstance(c.get("page_number"), int) else 1,
+                excerpt=(c.get("content") or "")[:180],
+                chunk_id=str(idx),
+            )
+            for idx, c in enumerate(res.citations or [])
+        ]
+        msg_meta = {
+            "agent_v3": True,
+            "agent_run_id": res.agent_run_id,
+            "lifecycle_state": res.lifecycle_state,
+            "approval_required": res.approval_required,
+            "approval_id": res.approval_id,
+            "approval_summary": (res.approval_preview or {}).get("subject_name") if res.approval_preview else None,
+            "approval_preview": res.approval_preview,
+            "verification": res.verification,
+            "tool_calls": res.tool_calls,
+        }
+        add_message(
+            db=db,
+            conversation_id=conv.id,
+            role="assistant",
+            content=res.combined_summary,
+            agent_name=res.model_used or "Autonomous Study Agent 3.0",
+            tool_calls_json=json.dumps(msg_meta, default=str),
+            citations_json=json.dumps([c.model_dump() for c in agent_citations]) if agent_citations else None,
+        )
+        db.commit()
+        return ApiResponse(
+            success=True,
+            data=ChatQueryResponse(
+                answer=res.combined_summary,
+                citations=agent_citations,
+                confidence_score=0.95,
+                provider_used="agent_v3",
+                model_used=res.model_used or "Autonomous Study Agent 3.0",
+                is_fallback=False,
+                context_chunks_used=len(agent_citations),
+                conversation_id=conv.id,
+                attachments=[ChatAttachmentItem(**m) for m in attached_meta],
+                agent_run_id=res.agent_run_id,
+                lifecycle_state=res.lifecycle_state,
+                approval_required=res.approval_required,
+                approval_id=res.approval_id,
+                approval_summary=res.approval_preview.get("subject_name") if isinstance(res.approval_preview, dict) else None,
+                affected_utilities=["Study Planner", "Tasks", "Goals", "Reminders"] if res.approval_required else [],
+                approval_preview=res.approval_preview,
+                tool_calls=res.tool_calls,
+            ),
+        )
 
     # 3. Call Tutor Service (RAG + Attachments + Syllabus + Intent + AI Provider)
     tutor_resp: TutorResponse = ask_tutor(
@@ -365,6 +437,8 @@ async def _stream_chat_events(
     user_id: int,
     attachment_ids: Optional[List[str]] = None,
     preferred_provider: Optional[str] = None,
+    agent_mode: Optional[bool] = None,
+    auto_approve: Optional[bool] = None,
 ) -> AsyncGenerator[dict, None]:
     """Generates SSE events with keepalive, multimodal attachments, and mid-stream fallback."""
     attached_bundle: Dict[str, Any] = {
@@ -398,6 +472,8 @@ async def _stream_chat_events(
     conv = None
     if conversation_id:
         conv = get_conversation_by_id(db, conversation_id)
+        if conv and not (conv.user_id == user_id or (user_id == 1 and conv.user_id is None)):
+            conv = None
     if not conv:
         title_seed = clean_q if clean_q else (attached_meta[0]["filename"] if attached_meta else "Academic Chat")
         conv = create_conversation(
@@ -428,6 +504,135 @@ async def _stream_chat_events(
     db.commit()
 
     try:
+        use_agent = agent_mode if agent_mode is not None else should_use_agent_workflow(clean_q)
+        if use_agent:
+            ev_q: "queue.Queue[tuple[str, Any]]" = queue.Queue()
+            is_in_memory_sqlite = (
+                db.bind is not None and str(getattr(db.bind, "url", "")).endswith(":memory:")
+            )
+
+            def _on_agent_event(ev_type: str, payload: Dict[str, Any]) -> None:
+                ev_q.put((ev_type, payload))
+
+            if is_in_memory_sqlite:
+                res = get_agent_orchestrator().run_v3(
+                    db,
+                    user_id=user_id,
+                    query=clean_q,
+                    conversation_id=conv_id,
+                    subject_id=subject_id,
+                    preferred_provider=preferred_prov,
+                    auto_approve=auto_approve,
+                    on_event=_on_agent_event,
+                    media_parts=media_parts,
+                    attachment_text=attached_context,
+                )
+                while not ev_q.empty():
+                    ev_t, ev_p = ev_q.get_nowait()
+                    yield {"event": ev_t, "data": json.dumps(ev_p, default=str)}
+            else:
+                result_holder: Dict[str, Any] = {}
+
+                def _worker() -> None:
+                    try:
+                        result_holder["res"] = get_agent_orchestrator().run_v3(
+                            db,
+                            user_id=user_id,
+                            query=clean_q,
+                            conversation_id=conv_id,
+                            subject_id=subject_id,
+                            preferred_provider=preferred_prov,
+                            auto_approve=auto_approve,
+                            on_event=_on_agent_event,
+                            media_parts=media_parts,
+                            attachment_text=attached_context,
+                        )
+                    except Exception as w_exc:
+                        result_holder["err"] = w_exc
+                    finally:
+                        ev_q.put(("__WORKER_DONE__", None))
+
+                worker_task = asyncio.create_task(anyio.to_thread.run_sync(_worker))
+                while True:
+                    drained = False
+                    while not ev_q.empty():
+                        ev_t, ev_p = ev_q.get_nowait()
+                        if ev_t == "__WORKER_DONE__":
+                            drained = True
+                            break
+                        yield {"event": ev_t, "data": json.dumps(ev_p, default=str)}
+                    if drained:
+                        break
+                    await asyncio.sleep(0.03)
+                await worker_task
+                if "err" in result_holder:
+                    raise result_holder["err"]
+                res = result_holder["res"]
+
+            answer_text = res.combined_summary or ""
+            # Stream final answer tokens cleanly
+            words = answer_text.split(" ")
+            for idx_w in range(0, len(words), 6):
+                chunk_txt = " ".join(words[idx_w : idx_w + 6])
+                if idx_w + 6 < len(words):
+                    chunk_txt += " "
+                yield {"event": "token", "data": json.dumps({"text": chunk_txt})}
+
+            agent_sources = [
+                {
+                    "filename": c.get("filename") or "Study Material",
+                    "page_number": c.get("page_number") or 1,
+                    "excerpt": (c.get("content") or "")[:180],
+                }
+                for c in (res.citations or [])
+            ]
+            if agent_sources:
+                yield {"event": "source", "data": json.dumps({"sources": agent_sources})}
+
+            msg_meta = {
+                "agent_v3": True,
+                "agent_run_id": res.agent_run_id,
+                "lifecycle_state": res.lifecycle_state,
+                "approval_required": res.approval_required,
+                "approval_id": res.approval_id,
+                "approval_summary": (res.approval_preview or {}).get("subject_name") if isinstance(res.approval_preview, dict) else None,
+                "affected_utilities": ["Study Planner", "Tasks", "Goals", "Reminders"] if res.approval_required else [],
+                "approval_preview": res.approval_preview,
+                "verification": res.verification,
+                "tool_calls": res.tool_calls,
+            }
+            assistant_msg = add_message(
+                db=db,
+                conversation_id=conv_id,
+                role="assistant",
+                content=answer_text,
+                agent_name=res.model_used or "Autonomous Study Agent 3.0",
+                tool_calls_json=json.dumps(msg_meta, default=str),
+                citations_json=json.dumps(agent_sources) if agent_sources else None,
+            )
+            db.commit()
+
+            yield {
+                "event": "done",
+                "data": json.dumps({
+                    "conversation_id": conv_id,
+                    "message_id": assistant_msg.id,
+                    "model_used": res.model_used or "Autonomous Study Agent 3.0",
+                    "total_chars": len(answer_text),
+                    "finish_reason": "stop",
+                    "agent_v3": True,
+                    "run_id": res.agent_run_id,
+                    "lifecycle_state": res.lifecycle_state,
+                    "approval_required": res.approval_required,
+                    "approval_id": res.approval_id,
+                    "affected_utilities": msg_meta["affected_utilities"],
+                    "approval_preview": res.approval_preview,
+                    "verification": res.verification,
+                    "tool_calls": res.tool_calls,
+                }, default=str),
+            }
+            return
+
         is_greeting = is_conversational_message(clean_q) and not has_attachments
         mode_instruction = ANSWER_MODES.get(style, ANSWER_MODES[DEFAULT_ANSWER_MODE])
         sources: List[Dict[str, Any]] = []
@@ -677,6 +882,8 @@ async def stream_chat_post(
             user_id=user_id,
             attachment_ids=body.attachment_ids,
             preferred_provider=body.preferred_provider,
+            agent_mode=body.agent_mode,
+            auto_approve=body.auto_approve,
         ),
         ping=15,
         headers={
@@ -728,9 +935,12 @@ def get_conversation_details(
     user: Optional[User] = Depends(get_optional_current_user)
 ):
     """Retrieves metadata for a specific conversation."""
+    user_id = _resolve_user_id(db, user)
     conv = get_conversation_by_id(db, conversation_id)
     if not conv:
         raise HTTPException(status_code=404, detail="Conversation not found.")
+    if conv.user_id and conv.user_id != user_id and not (user_id == 1 and conv.user_id is None):
+        raise HTTPException(status_code=403, detail="Not authorized to access this conversation.")
     return ApiResponse(success=True, data=ConversationResponse.model_validate(conv))
 
 
@@ -777,9 +987,12 @@ def get_conversation_history(
     user: Optional[User] = Depends(get_optional_current_user)
 ):
     """Retrieves message history for a conversation."""
+    user_id = _resolve_user_id(db, user)
     conv = get_conversation_by_id(db, conversation_id)
     if not conv:
         raise HTTPException(status_code=404, detail="Conversation not found.")
+    if conv.user_id and conv.user_id != user_id and not (user_id == 1 and conv.user_id is None):
+        raise HTTPException(status_code=403, detail="Not authorized to view this conversation.")
     msgs = get_messages(db, conversation_id=conversation_id)
     results: List[MessageResponse] = []
     for m in msgs:

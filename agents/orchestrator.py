@@ -315,6 +315,52 @@ class AgentOrchestrator:
             status="SUCCESS"
         )
 
+    def run_v3(
+        self,
+        db: Session,
+        *,
+        user_id: int,
+        query: str,
+        conversation_id: Optional[int] = None,
+        subject_id: Optional[int] = None,
+        preferred_provider: Optional[str] = None,
+        auto_approve: Optional[bool] = None,
+        on_event: Optional[Any] = None,
+        media_parts: Optional[List[Dict[str, Any]]] = None,
+        attachment_text: str = "",
+    ) -> OrchestratorResult:
+        """Executes Autonomous AI Study Agent 3.0 lifecycle & hybrid approval engine."""
+        from services.agent_execution_service import run_agent_3_workflow
+
+        out = run_agent_3_workflow(
+            db,
+            user_id=user_id,
+            query=query,
+            conversation_id=conversation_id,
+            subject_id=subject_id,
+            preferred_provider=preferred_provider,
+            auto_approve=auto_approve,
+            on_event=on_event,
+            media_parts=media_parts,
+            attachment_text=attachment_text,
+        )
+        return OrchestratorResult(
+            query=query,
+            intents=out.get("intents") or ["study"],
+            combined_summary=out.get("answer") or "",
+            subject_id=subject_id,
+            agent_run_id=out.get("run_id"),
+            status="SUCCESS" if out.get("lifecycle_state") != "FAILED" else "FAILED",
+            lifecycle_state=out.get("lifecycle_state", "COMPLETED"),
+            approval_required=bool(out.get("approval_required")),
+            approval_id=out.get("approval_id"),
+            approval_preview=out.get("approval_preview"),
+            verification=out.get("verification"),
+            tool_calls=out.get("tool_calls") or [],
+            model_used=out.get("model"),
+            citations=out.get("citations") or [],
+        )
+
 
 # Singleton instance
 _orchestrator_instance: Optional[AgentOrchestrator] = None

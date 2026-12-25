@@ -5,9 +5,10 @@ Enforces AST security checks, strict timeout limits (3 seconds), and captures st
 from __future__ import annotations
 
 import ast
-import io
+import json
+import os
+import subprocess
 import sys
-import threading
 from typing import Dict, Any, List
 from tools.registry import BaseTool
 
@@ -106,74 +107,74 @@ class PythonSandboxTool(BaseTool):
                 "stderr": "Execution blocked due to security policies."
             }
 
-        # 2. Prepare safe execution environment
-        safe_globals = {
-            "__builtins__": {
-                "abs": abs, "all": all, "any": any, "bin": bin, "bool": bool,
-                "dict": dict, "divmod": divmod, "enumerate": enumerate,
-                "filter": filter, "float": float, "format": format, "hex": hex,
-                "int": int, "isinstance": isinstance, "issubclass": issubclass,
-                "iter": iter, "len": len, "list": list, "map": map, "max": max,
-                "min": min, "next": next, "oct": oct, "ord": ord, "pow": pow,
-                "print": print, "range": range, "reversed": reversed,
-                "round": round, "set": set, "slice": slice, "sorted": sorted,
-                "str": str, "sum": sum, "tuple": tuple, "zip": zip,
-                "Exception": Exception, "ValueError": ValueError, "TypeError": TypeError,
-                "IndexError": IndexError, "KeyError": KeyError, "ZeroDivisionError": ZeroDivisionError,
-                "True": True, "False": False, "None": None,
-            }
-        }
-        # Allow safe math and collections
-        import math, collections, itertools, re
-        safe_globals["math"] = math
-        safe_globals["collections"] = collections
-        safe_globals["itertools"] = itertools
-        safe_globals["re"] = re
+        # 2. Execute AST-validated code inside an isolated subprocess with stripped env & hard OS kill on timeout
+        runner_code = (
+            "import json, math, collections, itertools, re, sys\n"
+            "safe_globals = {\n"
+            "    '__builtins__': {\n"
+            "        'abs': abs, 'all': all, 'any': any, 'bin': bin, 'bool': bool,\n"
+            "        'dict': dict, 'divmod': divmod, 'enumerate': enumerate,\n"
+            "        'filter': filter, 'float': float, 'format': format, 'hex': hex,\n"
+            "        'int': int, 'isinstance': isinstance, 'issubclass': issubclass,\n"
+            "        'iter': iter, 'len': len, 'list': list, 'map': map, 'max': max,\n"
+            "        'min': min, 'next': next, 'oct': oct, 'ord': ord, 'pow': pow,\n"
+            "        'print': print, 'range': range, 'reversed': reversed,\n"
+            "        'round': round, 'set': set, 'slice': slice, 'sorted': sorted,\n"
+            "        'str': str, 'sum': sum, 'tuple': tuple, 'zip': zip,\n"
+            "        'Exception': Exception, 'ValueError': ValueError, 'TypeError': TypeError,\n"
+            "        'IndexError': IndexError, 'KeyError': KeyError, 'ZeroDivisionError': ZeroDivisionError,\n"
+            "        'True': True, 'False': False, 'None': None,\n"
+            "    },\n"
+            "    'math': math, 'collections': collections, 'itertools': itertools, 're': re,\n"
+            "}\n"
+            "src = sys.stdin.read()\n"
+            "try:\n"
+            "    exec(compile(src, '<student_sandbox>', 'exec'), safe_globals, {})\n"
+            "except Exception as exc:\n"
+            "    sys.stderr.write(f'{type(exc).__name__}: {exc}')\n"
+            "    sys.exit(2)\n"
+        )
+        stripped_env: Dict[str, str] = {}
+        for k in ("SYSTEMROOT", "WINDIR", "TEMP", "TMP"):
+            if k in os.environ:
+                stripped_env[k] = os.environ[k]
 
-        stdout_buf = io.StringIO()
-        stderr_buf = io.StringIO()
-        exec_error = None
-
-        def run_target():
-            nonlocal exec_error
-            old_stdout = sys.stdout
-            old_stderr = sys.stderr
-            sys.stdout = stdout_buf
-            sys.stderr = stderr_buf
-            try:
-                compiled = compile(tree, filename="<student_sandbox>", mode="exec")
-                exec(compiled, safe_globals, {})
-            except Exception as e:
-                exec_error = e
-            finally:
-                sys.stdout = old_stdout
-                sys.stderr = old_stderr
-
-        thread = threading.Thread(target=run_target)
-        thread.start()
-        thread.join(timeout=timeout_seconds)
-
-        if thread.is_alive():
+        try:
+            proc = subprocess.run(
+                [sys.executable, "-I", "-S", "-c", runner_code],
+                input=src,
+                capture_output=True,
+                text=True,
+                timeout=timeout_seconds,
+                env=stripped_env,
+            )
+        except subprocess.TimeoutExpired as t_exc:
+            partial_out = (
+                t_exc.stdout.decode("utf-8", errors="replace")
+                if isinstance(t_exc.stdout, bytes)
+                else (t_exc.stdout or "")
+            )
             return {
                 "ok": False,
                 "error": f"Execution timed out ({timeout_seconds}s limit exceeded). Possible infinite loop.",
-                "stdout": stdout_buf.getvalue(),
-                "stderr": "Timeout expired."
+                "stdout": partial_out,
+                "stderr": "Timeout expired.",
             }
 
-        out_str = stdout_buf.getvalue()
-        err_str = stderr_buf.getvalue()
-        if exec_error:
+        out_str = proc.stdout or ""
+        err_str = (proc.stderr or "").strip()
+        if proc.returncode != 0:
+            err_msg = err_str or f"Process exited with code {proc.returncode}"
             return {
                 "ok": False,
-                "error": f"{type(exec_error).__name__}: {str(exec_error)}",
+                "error": err_msg,
                 "stdout": out_str,
-                "stderr": f"{type(exec_error).__name__}: {str(exec_error)}"
+                "stderr": err_msg,
             }
 
         return {
             "ok": True,
             "stdout": out_str,
             "stderr": err_str,
-            "summary": "Executed successfully with 0 errors."
+            "summary": "Executed successfully with 0 errors.",
         }

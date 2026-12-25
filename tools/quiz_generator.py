@@ -16,7 +16,10 @@ from tools.schemas import QuizGeneratorInput
 
 class QuizGeneratorTool(BaseTool):
     name = "quiz_generator"
-    description = "Generates practice questions, MCQs, and coding challenges for exam preparation with scoring rubrics."
+    description = "Generates university-grade practice questions, MCQs, and coding challenges using the active LLM and uploaded material when available."
+    category = "adaptive"
+    inject_context = True
+    timeout_seconds = 30.0
     args_model = QuizGeneratorInput
     parameters_schema = {
         "type": "object",
@@ -44,6 +47,49 @@ class QuizGeneratorTool(BaseTool):
                 num_questions = int(kwargs["count"])
             except (ValueError, TypeError):
                 pass
+
+        subject_id = kwargs.get("subject_id")
+        ctx_db = kwargs.get("_ctx_db")
+        ctx_user_id = kwargs.get("_ctx_user_id")
+
+        # Delegate to LLM + RAG question generator when online LLM is available
+        try:
+            from services.question_generator import generate_questions
+            from services.llm_client import llm_available
+
+            if llm_available():
+                subject_name = None
+                syllabus_topics = None
+                if ctx_db is not None and subject_id:
+                    subj = get_subject_by_id(ctx_db, subject_id)
+                    if subj:
+                        subject_name = subj.name
+                        syllabus_topics = [t.topic_name for t in (subj.topics or []) if t.topic_name]
+
+                gen = generate_questions(
+                    count=max(1, min(15, int(num_questions))),
+                    question_types=["MCQ", "TRUE_FALSE", "SHORT"],
+                    difficulty=difficulty,
+                    subject_id=subject_id,
+                    subject_name=subject_name,
+                    syllabus_topics=syllabus_topics,
+                    topic_name=topic,
+                )
+                llm_qs = gen.get("questions") or []
+                if llm_qs:
+                    for idx, q in enumerate(llm_qs, start=1):
+                        q.setdefault("order_index", idx)
+                    return {
+                        "ok": True,
+                        "topic": topic,
+                        "difficulty": difficulty,
+                        "grounded": bool(gen.get("grounded")),
+                        "total_questions": len(llm_qs),
+                        "questions": llm_qs,
+                    }
+        except Exception:
+            pass
+
         t_low = (topic or "General").lower()
         questions = []
 

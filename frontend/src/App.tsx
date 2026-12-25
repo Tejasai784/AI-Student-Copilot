@@ -63,6 +63,7 @@ export const AppContent: React.FC = () => {
                 setPendingQuizTopic(topic);
                 setCurrentTab('quizzes');
               }}
+              onNavigate={(tab) => setCurrentTab(tab as any)}
             />
           )}
 

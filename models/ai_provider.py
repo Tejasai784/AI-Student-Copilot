@@ -9,16 +9,100 @@ from __future__ import annotations
 import abc
 import base64
 import hashlib
+import json
 import os
 import re
 import time
 import threading
 from concurrent.futures import ThreadPoolExecutor
+from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from typing import Optional, Tuple, Dict, Any, List, Generator
 
 from backend.config import settings
 from backend.logging_config import logger
+
+
+@dataclass
+class ProviderToolCall:
+    """Normalized structured function-call emitted by an AI provider."""
+    call_id: str
+    name: str
+    arguments: Dict[str, Any] = field(default_factory=dict)
+
+
+@dataclass
+class ToolTurnResult:
+    """Result of one LLM turn that may contain text and/or structured tool calls."""
+    text: str = ""
+    tool_calls: List[ProviderToolCall] = field(default_factory=list)
+    model: str = ""
+    provider: str = ""
+    response_id: Optional[str] = None
+    raw_assistant_parts: Any = None
+    finish_reason: str = "stop"
+
+
+def _sanitize_tool_schema(schema: Dict[str, Any]) -> Dict[str, Any]:
+    """Converts Pydantic JSON schemas into a clean subset compatible with both Gemini and OpenAI."""
+    if not isinstance(schema, dict):
+        return {"type": "object", "properties": {}}
+
+    defs = schema.get("$defs") or schema.get("definitions") or {}
+
+    def _clean(node: Any) -> Any:
+        if not isinstance(node, dict):
+            return node
+
+        # Inline local $ref if present
+        if "$ref" in node and isinstance(node["$ref"], str):
+            ref_name = node["$ref"].rsplit("/", 1)[-1]
+            target = defs.get(ref_name)
+            if isinstance(target, dict):
+                merged = dict(target)
+                for k, v in node.items():
+                    if k != "$ref":
+                        merged.setdefault(k, v)
+                node = merged
+
+        # Collapse Optional[...] encoded as anyOf: [T, {"type": "null"}]
+        if "anyOf" in node and isinstance(node["anyOf"], list):
+            non_null = [
+                opt for opt in node["anyOf"]
+                if not (isinstance(opt, dict) and opt.get("type") == "null")
+            ]
+            if non_null:
+                chosen = dict(non_null[0]) if isinstance(non_null[0], dict) else {}
+                if "description" in node and "description" not in chosen:
+                    chosen["description"] = node["description"]
+                if "default" in node and "default" not in chosen:
+                    chosen["default"] = node["default"]
+                node = chosen
+
+        out: Dict[str, Any] = {}
+        allowed_keys = {
+            "type", "description", "enum", "items", "properties",
+            "required", "minimum", "maximum", "minLength", "maxLength",
+            "default", "format",
+        }
+        for k, v in node.items():
+            if k not in allowed_keys:
+                continue
+            if k == "properties" and isinstance(v, dict):
+                out["properties"] = {pk: _clean(pv) for pk, pv in v.items()}
+            elif k == "items":
+                out["items"] = _clean(v)
+            else:
+                out[k] = v
+
+        if out.get("type") == "object" and "properties" not in out:
+            out["properties"] = {}
+        return out
+
+    cleaned = _clean(schema)
+    if not isinstance(cleaned, dict) or not cleaned.get("type"):
+        cleaned = {"type": "object", "properties": cleaned.get("properties", {}) if isinstance(cleaned, dict) else {}}
+    return cleaned
 
 
 # ============================================================================
@@ -309,6 +393,177 @@ class GeminiProvider(BaseAIProvider):
         logger.error(f"All configured Gemini models failed: {sanitized}")
         raise RuntimeError(f"Gemini API error: {sanitized}") from None
 
+    def generate_with_tools(
+        self,
+        messages: List[Dict[str, Any]],
+        tools: List[Dict[str, Any]],
+        system_instruction: str = "",
+        temperature: float = 0.2,
+        max_tokens: int = 2200,
+    ) -> ToolTurnResult:
+        """Calls Gemini with structured FunctionDeclaration definitions and returns ToolTurnResult."""
+        if not self.is_available():
+            raise ValueError("Gemini API key is not configured.")
+
+        from google.genai import types
+
+        declarations = [
+            types.FunctionDeclaration(
+                name=t["name"],
+                description=t.get("description", ""),
+                parameters_json_schema=_sanitize_tool_schema(
+                    t.get("parameters") or {"type": "object", "properties": {}}
+                ),
+            )
+            for t in (tools or [])
+        ]
+        gemini_tools = [types.Tool(function_declarations=declarations)] if declarations else None
+
+        contents: List[Any] = []
+        pending_fn_responses: List[Any] = []
+
+        def _flush_fn_responses() -> None:
+            if pending_fn_responses:
+                contents.append(types.Content(role="user", parts=list(pending_fn_responses)))
+                pending_fn_responses.clear()
+
+        for msg in messages:
+            role = msg.get("role", "user")
+            if role == "tool":
+                raw_res = msg.get("result")
+                if isinstance(raw_res, dict):
+                    resp_dict = raw_res
+                else:
+                    resp_dict = {"result": raw_res}
+                pending_fn_responses.append(
+                    types.Part.from_function_response(
+                        name=str(msg.get("name", "")),
+                        response=resp_dict,
+                    )
+                )
+                continue
+
+            _flush_fn_responses()
+
+            if role == "assistant":
+                raw_parts = msg.get("raw_parts")
+                if isinstance(raw_parts, list) and raw_parts:
+                    contents.append(types.Content(role="model", parts=raw_parts))
+                else:
+                    parts: List[Any] = []
+                    if msg.get("content"):
+                        parts.append(types.Part.from_text(text=str(msg["content"])))
+                    for tc in msg.get("tool_calls", []):
+                        parts.append(
+                            types.Part.from_function_call(
+                                name=str(tc.get("name", "")),
+                                args=dict(tc.get("arguments") or {}),
+                            )
+                        )
+                    if parts:
+                        contents.append(types.Content(role="model", parts=parts))
+            else:
+                parts = []
+                text_body = str(msg.get("content") or "")
+                if text_body:
+                    parts.append(types.Part.from_text(text=text_body))
+                for mp in (msg.get("media_parts") or []):
+                    raw = mp.get("bytes")
+                    if raw:
+                        parts.append(
+                            types.Part.from_bytes(
+                                data=raw,
+                                mime_type=mp.get("mime_type", "application/octet-stream"),
+                            )
+                        )
+                if parts:
+                    contents.append(types.Content(role="user", parts=parts))
+
+        _flush_fn_responses()
+
+        models_to_try = _order_models_with_cooldown(
+            [self.model] + [m for m in self.fallback_models if m != self.model]
+        )
+        last_error: Optional[Exception] = None
+        client = get_pooled_genai_client(self.api_key, timeout_ms=25000)
+
+        for target_model in models_to_try:
+            for attempt in range(2):
+                try:
+                    config = types.GenerateContentConfig(
+                        temperature=temperature,
+                        max_output_tokens=max_tokens,
+                        system_instruction=system_instruction if system_instruction else None,
+                        tools=gemini_tools,
+                    )
+                    response = client.models.generate_content(
+                        model=target_model,
+                        contents=contents,
+                        config=config,
+                    )
+
+                    extracted_parts: List[Any] = []
+                    text_chunks: List[str] = []
+                    calls: List[ProviderToolCall] = []
+
+                    candidates = getattr(response, "candidates", None) or []
+                    if candidates and getattr(candidates[0], "content", None):
+                        extracted_parts = list(getattr(candidates[0].content, "parts", None) or [])
+                        for idx, part in enumerate(extracted_parts):
+                            fc = getattr(part, "function_call", None)
+                            if fc is not None and getattr(fc, "name", None):
+                                raw_args = getattr(fc, "args", None) or {}
+                                try:
+                                    args_dict = dict(raw_args)
+                                except Exception:
+                                    args_dict = {}
+                                call_id = getattr(fc, "id", None) or f"gemini_{target_model}_{idx}_{int(time.time()*1000)}"
+                                calls.append(
+                                    ProviderToolCall(
+                                        call_id=str(call_id),
+                                        name=str(fc.name),
+                                        arguments=args_dict,
+                                    )
+                                )
+                            elif getattr(part, "text", None) and not getattr(part, "thought", False):
+                                text_chunks.append(str(part.text))
+                    elif getattr(response, "function_calls", None):
+                        for idx, fc in enumerate(response.function_calls):
+                            calls.append(
+                                ProviderToolCall(
+                                    call_id=str(getattr(fc, "id", None) or f"gemini_fc_{idx}"),
+                                    name=str(fc.name),
+                                    arguments=dict(getattr(fc, "args", None) or {}),
+                                )
+                            )
+                    elif getattr(response, "text", None):
+                        text_chunks.append(str(response.text))
+
+                    return ToolTurnResult(
+                        text="".join(text_chunks).strip(),
+                        tool_calls=calls,
+                        model=target_model,
+                        provider="gemini",
+                        raw_assistant_parts=extracted_parts or None,
+                        finish_reason="tool_calls" if calls else "stop",
+                    )
+                except Exception as exc:
+                    last_error = exc
+                    err_str = str(exc).upper()
+                    is_503 = any(c in err_str for c in ["503", "504", "UNAVAILABLE", "HIGH DEMAND"])
+                    is_rate = "429" in err_str or "RESOURCE_EXHAUSTED" in err_str
+                    if is_503:
+                        _mark_model_cooldown(target_model, seconds=120.0)
+                        break
+                    if is_rate and attempt == 0:
+                        time.sleep(0.5)
+                        continue
+                    break
+
+        sanitized = re.sub(r'AIza[0-9A-Za-z-_]{35}', '[REDACTED]', str(last_error or "Tool turn failed"))
+        sanitized = re.sub(r'key=[^&\s]+', 'key=[REDACTED]', sanitized)
+        raise RuntimeError(f"Gemini tool-calling error: {sanitized}") from None
+
     def stream_text(
         self,
         prompt: str,
@@ -397,10 +652,18 @@ class OpenAIProvider(BaseAIProvider):
         try:
             client = get_pooled_openai_client(self.api_key, timeout=6.0)
             client.models.retrieve(self.model)
+            # Probe actual inference quota so $0 credit balances are detected immediately
+            client.responses.create(
+                model=self.model,
+                input="ok",
+                max_output_tokens=16,
+            )
             return True, "SUCCESS"
         except Exception as exc:
             raw_err = str(exc)
             sanitized = re.sub(r'sk-[A-Za-z0-9-_]{20,}', '[REDACTED]', raw_err)
+            if "credit" in sanitized.lower() or "insufficient_quota" in sanitized.lower():
+                return False, f"NO CREDITS: {sanitized}"
             return False, f"FAILED: {sanitized}"
 
     @staticmethod
@@ -473,6 +736,118 @@ class OpenAIProvider(BaseAIProvider):
             delta = chunk.choices[0].delta.content if chunk.choices else ""
             if delta:
                 yield delta
+
+    def generate_with_tools(
+        self,
+        messages: List[Dict[str, Any]],
+        tools: List[Dict[str, Any]],
+        system_instruction: str = "",
+        temperature: float = 0.2,
+        max_tokens: int = 2200,
+    ) -> ToolTurnResult:
+        """Calls OpenAI Responses API (`client.responses.create`) with structured function tools."""
+        if not self.is_available():
+            raise ValueError("OpenAI API key is not configured.")
+
+        client = get_pooled_openai_client(self.api_key, timeout=30.0)
+        oai_tools = [
+            {
+                "type": "function",
+                "name": t["name"],
+                "description": t.get("description", ""),
+                "parameters": _sanitize_tool_schema(
+                    t.get("parameters") or {"type": "object", "properties": {}}
+                ),
+                "strict": False,
+            }
+            for t in (tools or [])
+        ]
+
+        input_items: List[Dict[str, Any]] = []
+        for msg in messages:
+            role = msg.get("role", "user")
+            if role == "user":
+                media_parts = msg.get("media_parts") or []
+                if media_parts:
+                    input_items.append({"role": "user", "content": self._build_user_content(str(msg.get("content") or ""), media_parts)})
+                else:
+                    input_items.append({"role": "user", "content": str(msg.get("content") or "")})
+            elif role == "assistant":
+                if msg.get("content"):
+                    input_items.append({"role": "assistant", "content": str(msg["content"])})
+                for tc in msg.get("tool_calls", []):
+                    args = tc.get("arguments")
+                    args_str = args if isinstance(args, str) else json.dumps(args or {})
+                    input_items.append(
+                        {
+                            "type": "function_call",
+                            "call_id": str(tc.get("call_id") or f"oai_{tc.get('name', 'tool')}"),
+                            "name": str(tc.get("name", "")),
+                            "arguments": args_str,
+                        }
+                    )
+            elif role == "tool":
+                raw_res = msg.get("result")
+                output_str = raw_res if isinstance(raw_res, str) else json.dumps(raw_res, default=str)
+                input_items.append(
+                    {
+                        "type": "function_call_output",
+                        "call_id": str(msg.get("call_id") or f"oai_{msg.get('name', 'tool')}"),
+                        "output": output_str,
+                    }
+                )
+
+        try:
+            kwargs: Dict[str, Any] = {
+                "model": self.model,
+                "input": input_items,
+                "temperature": temperature,
+                "max_output_tokens": max(16, int(max_tokens)),
+            }
+            if system_instruction:
+                kwargs["instructions"] = system_instruction
+            if oai_tools:
+                kwargs["tools"] = oai_tools
+
+            resp = client.responses.create(**kwargs)
+
+            calls: List[ProviderToolCall] = []
+            text_chunks: List[str] = []
+            for item in (getattr(resp, "output", None) or []):
+                item_type = getattr(item, "type", None)
+                if item_type == "function_call":
+                    raw_args = getattr(item, "arguments", "{}") or "{}"
+                    try:
+                        parsed_args = json.loads(raw_args) if isinstance(raw_args, str) else dict(raw_args)
+                    except json.JSONDecodeError:
+                        parsed_args = {"_raw": raw_args}
+                    if not isinstance(parsed_args, dict):
+                        parsed_args = {"value": parsed_args}
+                    calls.append(
+                        ProviderToolCall(
+                            call_id=str(getattr(item, "call_id", None) or getattr(item, "id", None) or f"oai_call_{len(calls)}"),
+                            name=str(getattr(item, "name", "")),
+                            arguments=parsed_args,
+                        )
+                    )
+                elif item_type == "message":
+                    for block in (getattr(item, "content", None) or []):
+                        b_text = getattr(block, "text", None)
+                        if b_text:
+                            text_chunks.append(str(b_text))
+
+            final_text = "".join(text_chunks).strip() or str(getattr(resp, "output_text", "") or "").strip()
+            return ToolTurnResult(
+                text=final_text,
+                tool_calls=calls,
+                model=self.model,
+                provider="openai",
+                response_id=getattr(resp, "id", None),
+                finish_reason="tool_calls" if calls else "stop",
+            )
+        except Exception as exc:
+            sanitized = re.sub(r'sk-[A-Za-z0-9-_]{20,}', '[REDACTED]', str(exc))
+            raise RuntimeError(f"OpenAI Responses tool-calling error: {sanitized}") from None
 
 
 # ============================================================================
@@ -613,6 +988,28 @@ class OfflineMockProvider(BaseAIProvider):
         words = full_text.split(" ")
         for i in range(0, len(words), 4):
             yield " ".join(words[i:i+4]) + " "
+
+    def generate_with_tools(
+        self,
+        messages: List[Dict[str, Any]],
+        tools: List[Dict[str, Any]],
+        system_instruction: str = "",
+        temperature: float = 0.2,
+        max_tokens: int = 2000,
+    ) -> ToolTurnResult:
+        """Offline fallback returns a deterministic text turn (tool orchestration runs natively)."""
+        last_user = ""
+        for m in reversed(messages):
+            if m.get("role") == "user":
+                last_user = str(m.get("content") or "")
+                break
+        return ToolTurnResult(
+            text=self.generate_text(last_user, system_instruction, temperature, max_tokens),
+            tool_calls=[],
+            model=self.model_name,
+            provider="offline",
+            finish_reason="stop",
+        )
 
 
 # ============================================================================
@@ -967,6 +1364,16 @@ class AIProviderManager:
             openai_msg = self.openai_circuit.last_error
 
         active = self.get_active_provider()
+        if isinstance(active, OpenAIProvider) and not openai_ok:
+            if gemini_ok:
+                active = gemini
+            else:
+                active = OfflineMockProvider()
+        elif isinstance(active, GeminiProvider) and not gemini_ok:
+            if openai_ok:
+                active = openai_p
+            else:
+                active = OfflineMockProvider()
 
         payload = {
             "gemini": {
@@ -980,7 +1387,15 @@ class AIProviderManager:
             "openai": {
                 "configured": openai_p.is_available(),
                 "model": openai_p.model,
-                "connection": "SUCCESS" if openai_ok else ("NOT CONFIGURED" if not openai_p.is_available() else "FAILED"),
+                "connection": (
+                    "SUCCESS"
+                    if openai_ok
+                    else (
+                        "NO CREDITS"
+                        if openai_p.is_available() and "no credits" in str(openai_msg).lower()
+                        else ("NOT CONFIGURED" if not openai_p.is_available() else "FAILED")
+                    )
+                ),
                 "detail": openai_msg,
                 "circuit": self.openai_circuit.get_stats(),
             },
@@ -991,6 +1406,51 @@ class AIProviderManager:
         with self._lock:
             self._telemetry_cache = (sig, time.time(), dict(payload))
         return payload
+
+    def generate_tool_turn(
+        self,
+        messages: List[Dict[str, Any]],
+        tools: List[Dict[str, Any]],
+        system_instruction: str = "",
+        preferred: Optional[str] = None,
+        temperature: float = 0.2,
+        max_tokens: int = 2200,
+    ) -> ToolTurnResult:
+        """Executes one structured tool-calling turn with primary -> alternate online provider fallback."""
+        primary = self.get_active_provider(preferred=preferred)
+        candidates: List[Any] = []
+        seen_types = set()
+
+        for p in (primary, GeminiProvider(), OpenAIProvider(), OfflineMockProvider()):
+            if p is not None and type(p).__name__ not in seen_types and p.is_available() and hasattr(p, "generate_with_tools"):
+                seen_types.add(type(p).__name__)
+                candidates.append(p)
+
+        last_err: Optional[Exception] = None
+        for idx, provider in enumerate(candidates):
+            is_offline = isinstance(provider, OfflineMockProvider)
+            try:
+                return provider.generate_with_tools(
+                    messages=messages,
+                    tools=tools,
+                    system_instruction=system_instruction,
+                    temperature=temperature,
+                    max_tokens=max_tokens,
+                )
+            except Exception as exc:
+                last_err = exc
+                logger.warning(
+                    "Tool-calling provider %s failed (fallback=%s): %s",
+                    provider.get_model_name(),
+                    idx + 1 < len(candidates),
+                    str(exc)[:180],
+                )
+                if is_offline:
+                    raise
+
+        if last_err:
+            raise last_err
+        return self.offline.generate_with_tools(messages, tools, system_instruction, temperature, max_tokens)
 
 
 # Global Provider Factory (Preserves existing interface across entire codebase)

@@ -37,8 +37,17 @@ import {
 import { api } from '../../lib/api';
 import { streamChat } from '../../lib/streaming';
 import { useVoiceAssistant } from '../../hooks/useVoiceAssistant';
-import { Conversation, Message, CitationItem, Subject, ChatAttachmentItem } from '../../types';
+import {
+  AgentTimelineEvent,
+  AgentToolCallSummary,
+  Conversation,
+  Message,
+  CitationItem,
+  Subject,
+  ChatAttachmentItem,
+} from '../../types';
 import { MarkdownContent, normalizeTutorMarkdown } from '../ui/MarkdownContent';
+import { AgentApprovalCard } from './AgentApprovalCard';
 import {
   StagedAttachment,
   StagedAttachmentsBar,
@@ -64,12 +73,38 @@ interface ChatViewProps {
   initialTopic?: string;
   onInitialTopicConsumed?: () => void;
   onStartFocusedPractice?: (topicName: string) => void;
+  onNavigate?: (tab: string) => void;
+}
+
+function hydrateAgentFields(m: Message): Message {
+  if (!m.tool_calls_json) return m;
+  try {
+    const parsed = JSON.parse(m.tool_calls_json);
+    if (parsed && typeof parsed === 'object' && parsed.agent_v3) {
+      return {
+        ...m,
+        agent_run_id: parsed.agent_run_id,
+        lifecycle_state: parsed.lifecycle_state,
+        approval_required: Boolean(parsed.approval_required),
+        approval_id: parsed.approval_id,
+        approval_summary: parsed.approval_summary,
+        affected_utilities: parsed.affected_utilities,
+        approval_preview: parsed.approval_preview,
+        verification: parsed.verification,
+        tool_calls: parsed.tool_calls,
+      };
+    }
+  } catch {
+    // ignore invalid metadata json
+  }
+  return m;
 }
 
 export const ChatView: React.FC<ChatViewProps> = ({
   initialTopic,
   onInitialTopicConsumed,
   onStartFocusedPractice,
+  onNavigate,
 }) => {
   const [conversations, setConversations] = useState<Conversation[]>([]);
   const [activeConvId, setActiveConvId] = useState<number | null>(null);
@@ -94,6 +129,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
   const [streamProviderNotice, setStreamProviderNotice] = useState<string | null>(null);
   const [chatError, setChatError] = useState<string | null>(null);
   const [expandedTraceId, setExpandedTraceId] = useState<number | null>(null);
+  const [liveAgentEvents, setLiveAgentEvents] = useState<AgentTimelineEvent[]>([]);
 
   // Citations Drawer
   const [selectedCitations, setSelectedCitations] = useState<CitationItem[] | null>(null);
@@ -169,9 +205,10 @@ export const ChatView: React.FC<ChatViewProps> = ({
     setActiveConvId(id);
     try {
       const history = await api.getMessages(id);
-      setMessages(history);
+      setMessages(history.map(hydrateAgentFields));
       setStreamTokens('');
       setStreamProviderNotice(null);
+      setLiveAgentEvents([]);
     } catch {
       setMessages([]);
     }
@@ -440,6 +477,8 @@ export const ChatView: React.FC<ChatViewProps> = ({
 
     let accumulatedTokens = '';
     let accumulatedSources: CitationItem[] = [];
+    const collectedTimeline: AgentTimelineEvent[] = [];
+    setLiveAgentEvents([]);
 
     try {
       await streamChat(
@@ -453,6 +492,23 @@ export const ChatView: React.FC<ChatViewProps> = ({
         {
           onStatus: (stage, msg, provider, model) => {
             setStreamStage(msg || `Stage: ${stage}`);
+          },
+          onAgentEvent: (eventType, data) => {
+            const ev: AgentTimelineEvent = {
+              type: eventType,
+              state: data?.state,
+              tool: data?.tool,
+              ok: data?.ok,
+              message: data?.summary || data?.error || undefined,
+              timestamp: new Date().toLocaleTimeString(),
+            };
+            collectedTimeline.push(ev);
+            setLiveAgentEvents([...collectedTimeline]);
+            if (eventType === 'tool_call_started' && data?.tool) {
+              setStreamStage(`Running tool: ${data.tool}...`);
+            } else if (data?.state) {
+              setStreamStage(`Agent State: ${data.state}`);
+            }
           },
           onSources: (sources) => {
             accumulatedSources = sources;
@@ -487,9 +543,19 @@ export const ChatView: React.FC<ChatViewProps> = ({
               agent_name: info.modelUsed,
               created_at: new Date().toISOString(),
               citations: accumulatedSources,
+              agent_run_id: info.runId,
+              lifecycle_state: info.lifecycleState,
+              approval_required: info.approvalRequired,
+              approval_id: info.approvalId,
+              affected_utilities: info.affectedUtilities,
+              approval_preview: info.approvalPreview,
+              verification: info.verification,
+              tool_calls: info.toolCalls as AgentToolCallSummary[] | undefined,
+              timeline: collectedTimeline.length ? [...collectedTimeline] : undefined,
             };
             setMessages((prev) => [...prev, assistantMsg]);
             setStreamTokens('');
+            setLiveAgentEvents([]);
             if (autoSpeakRef.current && accumulatedTokens.trim()) {
               voice.pushStreamSpeech(accumulatedTokens, true);
             }
@@ -498,7 +564,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
             console.error('Stream error, attempting direct chat API fallback:', err);
             try {
               setStreamStage('Contacting academic tutor directly...');
-              const directResp = await api.askQuestion({
+              const directResp: any = await api.askQuestion({
                 question: q,
                 subject_id: selectedSubjectId,
                 style: style,
@@ -518,6 +584,14 @@ export const ChatView: React.FC<ChatViewProps> = ({
                 agent_name: directResp.model_used,
                 created_at: new Date().toISOString(),
                 citations: directResp.citations || [],
+                agent_run_id: directResp.agent_run_id,
+                lifecycle_state: directResp.lifecycle_state,
+                approval_required: directResp.approval_required,
+                approval_id: directResp.approval_id,
+                approval_summary: directResp.approval_summary,
+                affected_utilities: directResp.affected_utilities,
+                approval_preview: directResp.approval_preview,
+                tool_calls: directResp.tool_calls,
               };
               setMessages((prev) => [...prev, assistantMsg]);
               setStreamTokens('');
@@ -1219,6 +1293,23 @@ export const ChatView: React.FC<ChatViewProps> = ({
                         </div>
                       </div>
 
+                      {/* Interactive Agent 3.0 Lifecycle, Tool Trace & Approval Card */}
+                      {(m.agent_run_id || m.approval_id || m.approval_preview || (m.tool_calls && m.tool_calls.length > 0)) && (
+                        <AgentApprovalCard
+                          runId={m.agent_run_id}
+                          lifecycleState={m.lifecycle_state}
+                          approvalId={m.approval_id}
+                          approvalRequired={m.approval_required}
+                          approvalSummary={m.approval_summary}
+                          affectedUtilities={m.affected_utilities}
+                          preview={m.approval_preview}
+                          verification={m.verification}
+                          toolCalls={m.tool_calls}
+                          timeline={m.timeline}
+                          onNavigate={onNavigate}
+                        />
+                      )}
+
                       {/* Main Markdown Content (GFM tables, KaTeX math, syntax-highlighted code, safe) */}
                       <MarkdownContent content={m.content} />
                     </div>
@@ -1237,6 +1328,19 @@ export const ChatView: React.FC<ChatViewProps> = ({
                     <span className="text-[11px] text-ink-muted italic">· {streamStage}</span>
                   )}
                 </div>
+
+                {liveAgentEvents.length > 0 && (
+                  <div className="rounded-xl border border-focus/20 bg-surface/70 px-3 py-2 flex flex-wrap items-center gap-1.5 text-[10px] font-mono">
+                    {liveAgentEvents.slice(-6).map((ev, i) => (
+                      <span
+                        key={i}
+                        className="px-2 py-0.5 rounded-md bg-focus/10 border border-focus/20 text-focus"
+                      >
+                        {ev.tool ? `${ev.type.replace(/_/g, ' ')}: ${ev.tool}` : ev.state || ev.type}
+                      </span>
+                    ))}
+                  </div>
+                )}
 
                 {streamProviderNotice && (
                   <div className="p-2.5 rounded-lg bg-spark/10 border border-spark/30 text-xs text-spark flex items-center gap-2">

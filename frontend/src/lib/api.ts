@@ -1,4 +1,5 @@
 import {
+  ActionApprovalItem,
   StudentProfile,
   StudentSettingsData,
   Subject,
@@ -15,7 +16,10 @@ import {
   CitationItem,
   ChatAttachmentItem,
   QuizAttempt,
+  ReminderItem,
+  StudyHoursSummary,
   StudyPlanItem,
+  StudySessionItem,
   StudyTaskItem,
   PerformanceData,
   WeakTopic,
@@ -282,6 +286,62 @@ export const api = {
     return handleResponse<StudyTaskItem>(res);
   },
 
+  async getStudySessions(params?: {
+    start_date?: string;
+    end_date?: string;
+    subject_id?: number;
+    status?: string;
+  }): Promise<{ sessions: StudySessionItem[]; hours_summary: StudyHoursSummary }> {
+    const qs = new URLSearchParams();
+    if (params?.start_date) qs.set('start_date', params.start_date);
+    if (params?.end_date) qs.set('end_date', params.end_date);
+    if (params?.subject_id) qs.set('subject_id', String(params.subject_id));
+    if (params?.status) qs.set('status', params.status);
+    const suffix = qs.toString() ? `?${qs.toString()}` : '';
+    const res = await apiFetch(`${API_BASE}/study-plan/sessions${suffix}`);
+    return handleResponse<{ sessions: StudySessionItem[]; hours_summary: StudyHoursSummary }>(res);
+  },
+
+  async updateStudySession(
+    sessionId: number,
+    data: Partial<{
+      status: string;
+      session_date: string;
+      start_time: string;
+      end_time: string;
+      duration_minutes: number;
+      notes: string;
+    }>
+  ): Promise<any> {
+    const res = await apiFetch(`${API_BASE}/study-plan/sessions/${sessionId}`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(data),
+    });
+    return handleResponse<any>(res);
+  },
+
+  async getReminders(status?: string): Promise<ReminderItem[]> {
+    const url = status
+      ? `${API_BASE}/study-plan/reminders?status=${encodeURIComponent(status)}`
+      : `${API_BASE}/study-plan/reminders`;
+    const res = await apiFetch(url);
+    return handleResponse<ReminderItem[]>(res);
+  },
+
+  async updateReminderStatus(id: number, status: string): Promise<ReminderItem> {
+    const res = await apiFetch(`${API_BASE}/study-plan/reminders/${id}`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ status }),
+    });
+    return handleResponse<ReminderItem>(res);
+  },
+
+  getRemindersIcsUrl(): string {
+    return `${API_BASE}/study-plan/reminders/export.ics`;
+  },
+
   // 6. Quizzes & Mock Exams
   async generateQuiz(data: {
     subject_id?: number;
@@ -406,6 +466,39 @@ export const api = {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ goal_prompt: goalPrompt, subject_id: subjectId }),
+    });
+    return handleResponse<any>(res);
+  },
+
+  async getApprovals(status?: string): Promise<ActionApprovalItem[]> {
+    const url = status
+      ? `${API_BASE}/agents/approvals?status=${encodeURIComponent(status)}`
+      : `${API_BASE}/agents/approvals`;
+    const res = await apiFetch(url);
+    return handleResponse<ActionApprovalItem[]>(res);
+  },
+
+  async getApproval(id: number): Promise<ActionApprovalItem> {
+    const res = await apiFetch(`${API_BASE}/agents/approvals/${id}`);
+    return handleResponse<ActionApprovalItem>(res);
+  },
+
+  async decideApproval(
+    id: number,
+    decision: 'approve' | 'reject' | 'cancel',
+    editedPreview?: Record<string, any>
+  ): Promise<any> {
+    const res = await apiFetch(`${API_BASE}/agents/approvals/${id}/approve`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ decision, edited_preview: editedPreview }),
+    });
+    return handleResponse<any>(res);
+  },
+
+  async cancelAgentRun(runId: number): Promise<any> {
+    const res = await apiFetch(`${API_BASE}/agents/runs/${runId}/cancel`, {
+      method: 'POST',
     });
     return handleResponse<any>(res);
   },

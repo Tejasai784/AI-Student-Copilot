@@ -73,3 +73,11 @@ class OrchestratorResult:
     subject_id: Optional[int] = None
     agent_run_id: Optional[int] = None
     status: str = "SUCCESS"
+    lifecycle_state: str = "COMPLETED"
+    approval_required: bool = False
+    approval_id: Optional[int] = None
+    approval_preview: Optional[Dict[str, Any]] = None
+    verification: Optional[Dict[str, Any]] = None
+    tool_calls: List[Dict[str, Any]] = field(default_factory=list)
+    model_used: Optional[str] = None
+    citations: List[Dict[str, Any]] = field(default_factory=list)

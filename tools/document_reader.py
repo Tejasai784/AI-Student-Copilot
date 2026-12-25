@@ -16,6 +16,8 @@ from tools.schemas import DocumentReaderInput
 class DocumentReaderTool(BaseTool):
     name = "document_reader"
     description = "Reads text and page segments from uploaded academic documents (PDF, DOCX, TXT, CSV)."
+    category = "read"
+    inject_context = True
     args_model = DocumentReaderInput
     parameters_schema = {
         "type": "object",
@@ -27,18 +29,29 @@ class DocumentReaderTool(BaseTool):
             "page_number": {
                 "type": "integer",
                 "description": "Optional specific page number to retrieve."
+            },
+            "max_pages": {
+                "type": "integer",
+                "description": "Maximum number of pages to return when page_number is omitted."
             }
         },
         "required": ["document_id"]
     }
 
-    def execute(self, document_id: int, page_number: Optional[int] = None, **kwargs) -> Dict[str, Any]:
-        with get_db() as db:
+    def execute(self, document_id: int, page_number: Optional[int] = None, max_pages: int = 5, **kwargs) -> Dict[str, Any]:
+        ctx_db = kwargs.get("_ctx_db")
+        ctx_user_id = kwargs.get("_ctx_user_id")
+
+        def _run(db) -> Dict[str, Any]:
             doc = get_document_by_id(db, document_id)
+            if doc and ctx_user_id is not None:
+                if doc.user_id is not None and doc.user_id != ctx_user_id:
+                    return {"ok": False, "error": f"Document {document_id} not accessible for current user.", "error_code": "FORBIDDEN"}
+                if doc.user_id is None and ctx_user_id != 1:
+                    return {"ok": False, "error": f"Document {document_id} not accessible for current user.", "error_code": "FORBIDDEN"}
             if not doc:
-                # Fallback: check if any document exists
-                all_docs = get_documents(db)
-                if all_docs:
+                all_docs = get_documents(db, user_id=ctx_user_id)
+                if all_docs and document_id == 1:
                     doc = all_docs[0]
                 else:
                     return {"ok": False, "error": f"No document found with ID {document_id}."}
@@ -53,8 +66,7 @@ class DocumentReaderTool(BaseTool):
                     }
                 content = "\n\n".join(f"[Page {c.page_number}] {c.content}" for c in filtered)
             else:
-                # Return first 5 chunks if no page specified
-                content = "\n\n".join(f"[Page {c.page_number}] {c.content}" for c in chunks[:5])
+                content = "\n\n".join(f"[Page {c.page_number}] {c.content}" for c in chunks[:max_pages])
 
             return {
                 "ok": True,
@@ -64,3 +76,8 @@ class DocumentReaderTool(BaseTool):
                 "total_chunks": doc.total_chunks,
                 "content": content
             }
+
+        if ctx_db is not None:
+            return _run(ctx_db)
+        with get_db() as db:
+            return _run(db)

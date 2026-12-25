@@ -62,6 +62,10 @@ def upsert_student_settings(db: Session, user_id: Optional[int] = None, **kwargs
         "preferred_session_minutes",
         "weekly_study_hours",
         "theme",
+        "timezone",
+        "daily_max_study_hours",
+        "preferred_study_windows_json",
+        "auto_approve_routine_writes",
     }
     if settings_row is None:
         settings_row = StudentSettings(user_id=user_id)
@@ -98,8 +102,19 @@ def create_upcoming_exam(
     return row
 
 
-def get_upcoming_exams(db: Session, include_past: bool = False) -> List[UpcomingExam]:
+def get_upcoming_exams(
+    db: Session,
+    include_past: bool = False,
+    user_id: Optional[int] = None,
+) -> List[UpcomingExam]:
+    from database.models import Subject
     q = db.query(UpcomingExam)
+    if user_id is not None:
+        subj_q = _scope_user(db.query(Subject.id), Subject.user_id, user_id)
+        subj_ids = [r[0] for r in subj_q.all()]
+        if not subj_ids:
+            return []
+        q = q.filter(UpcomingExam.subject_id.in_(subj_ids))
     if not include_past:
         q = q.filter(UpcomingExam.exam_date >= date.today())
     return q.order_by(UpcomingExam.exam_date.asc()).all()
@@ -362,13 +377,11 @@ def get_study_task(db: Session, task_id: int) -> Optional[StudyTask]:
     return db.query(StudyTask).filter(StudyTask.id == task_id).first()
 
 
-def get_tasks_for_date(db: Session, day: date) -> List[StudyTask]:
-    return (
-        db.query(StudyTask)
-        .filter(StudyTask.scheduled_date == day)
-        .order_by(StudyTask.priority.asc(), StudyTask.id.asc())
-        .all()
-    )
+def get_tasks_for_date(db: Session, day: date, user_id: Optional[int] = None) -> List[StudyTask]:
+    q = db.query(StudyTask)
+    if user_id is not None:
+        q = _scope_user(q.join(StudyPlan, StudyTask.plan_id == StudyPlan.id), StudyPlan.user_id, user_id)
+    return q.filter(StudyTask.scheduled_date == day).order_by(StudyTask.priority.asc(), StudyTask.id.asc()).all()
 
 
 def complete_study_task(db: Session, task_id: int, completed: bool = True) -> Optional[StudyTask]:

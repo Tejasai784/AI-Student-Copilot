@@ -31,6 +31,10 @@ export interface StudentSettingsData {
   default_difficulty?: string;
   preferred_session_minutes?: number;
   weekly_study_hours?: number;
+  timezone?: string;
+  daily_max_study_hours?: number;
+  preferred_study_windows_json?: string | null;
+  auto_approve_routine_writes?: boolean;
   theme?: string;
 }
 
@@ -162,6 +166,74 @@ export interface ChatAttachmentItem {
   is_scanned_pdf?: boolean;
 }
 
+export interface AgentToolCallSummary {
+  tool: string;
+  status?: string;
+  execution_time_ms?: number;
+  arguments?: Record<string, any>;
+}
+
+export interface AgentPlanPreview {
+  ok?: boolean;
+  feasible?: boolean;
+  subject_id?: number;
+  subject_name?: string;
+  requested_hours?: number;
+  planned_hours?: number;
+  planned_minutes?: number;
+  horizon_days?: number;
+  timezone?: string;
+  daily_max_study_hours?: number;
+  conflict_reason?: string;
+  resolution_options?: string[];
+  topic_allocations?: Array<{
+    topic_name: string;
+    unit_number?: number;
+    allocated_hours: number;
+    allocated_minutes: number;
+    is_weak?: boolean;
+  }>;
+  sessions?: Array<{
+    subject_id?: number;
+    topic_name: string;
+    unit_number?: number;
+    session_date: string;
+    start_time: string;
+    end_time: string;
+    duration_minutes: number;
+    status?: string;
+  }>;
+  tasks?: Array<{
+    title: string;
+    scheduled_date: string;
+    duration_minutes: number;
+  }>;
+  reminders?: Array<{
+    title: string;
+    remind_at: string;
+  }>;
+  reschedules?: Array<{
+    session_id: number;
+    topic_name: string;
+    old_date: string;
+    old_time: string;
+    new_date: string;
+    new_start_time: string;
+    new_end_time: string;
+    duration_minutes: number;
+  }>;
+  missed_count?: number;
+}
+
+export interface AgentTimelineEvent {
+  type: string;
+  state?: string;
+  tool?: string;
+  ok?: boolean;
+  message?: string;
+  timestamp: string;
+}
+
 export interface Message {
   id: number;
   conversation_id: number;
@@ -173,6 +245,16 @@ export interface Message {
   created_at: string;
   citations?: CitationItem[];
   attachments?: ChatAttachmentItem[];
+  agent_run_id?: number;
+  lifecycle_state?: string;
+  approval_required?: boolean;
+  approval_id?: number;
+  approval_summary?: string;
+  affected_utilities?: string[];
+  approval_preview?: AgentPlanPreview;
+  verification?: Record<string, any>;
+  tool_calls?: AgentToolCallSummary[];
+  timeline?: AgentTimelineEvent[];
 }
 
 export interface Conversation {
@@ -345,6 +427,10 @@ export interface AgentRunItem {
   agent_name: string;
   input_query: string;
   status: string;
+  lifecycle_state?: string;
+  correlation_id?: string;
+  state_history?: Array<{ state: string; timestamp: string; note?: string }>;
+  verification?: Record<string, any> | null;
   output_preview?: string;
   output_result?: string;
   tool_calls_count?: number;
@@ -354,6 +440,61 @@ export interface AgentRunItem {
   execution_trace_json?: string;
   error_message?: string;
   tool_calls?: ToolCallItem[];
+}
+
+export interface StudySessionItem {
+  id: number;
+  plan_id?: number | null;
+  goal_id?: number | null;
+  subject_id?: number | null;
+  topic_name: string;
+  unit_number?: number | null;
+  session_date: string;
+  start_time: string;
+  end_time: string;
+  duration_minutes: number;
+  status: string;
+  source: string;
+  notes?: string | null;
+  completed_at?: string | null;
+}
+
+export interface StudyHoursSummary {
+  total_sessions: number;
+  planned_hours: number;
+  completed_hours: number;
+  missed_hours: number;
+  remaining_hours: number;
+  completed_minutes: number;
+  missed_minutes: number;
+  remaining_minutes: number;
+  missed_session_ids: number[];
+}
+
+export interface ReminderItem {
+  id: number;
+  study_session_id?: number | null;
+  study_task_id?: number | null;
+  calendar_event_id?: number | null;
+  title: string;
+  remind_at: string;
+  channel: string;
+  status: string;
+  created_at: string;
+}
+
+export interface ActionApprovalItem {
+  id: number;
+  approval_key: string;
+  agent_run_id?: number | null;
+  conversation_id?: number | null;
+  summary: string;
+  affected_utilities: string[];
+  preview: AgentPlanPreview;
+  status: 'PENDING' | 'APPROVED' | 'EXECUTED' | 'REJECTED' | 'FAILED';
+  execution_result?: Record<string, any> | null;
+  created_at: string;
+  decided_at?: string | null;
 }
 
 export interface SystemDiagnosticsData {

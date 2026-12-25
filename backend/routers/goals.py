@@ -85,10 +85,13 @@ def get_goal_details(
     db: Session = Depends(get_db_session),
     user: Optional[User] = Depends(get_optional_current_user)
 ):
-    """Retrieves full goal details including its decomposed subtasks."""
+    """Retrieves full goal details including its decomposed subtasks (owner-scoped)."""
+    user_id = user.id if user else 1
     goal = get_goal_by_id(db, goal_id)
     if not goal:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Goal not found.")
+    if goal.user_id is not None and goal.user_id != user_id and not (user_id == 1 and goal.user_id == 1):
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Access denied to this goal.")
 
     tasks = [
         TaskResponse.model_validate(t).model_dump()
@@ -123,7 +126,15 @@ def toggle_subtask(
     db: Session = Depends(get_db_session),
     user: Optional[User] = Depends(get_optional_current_user)
 ):
-    """Toggles completion status for a decomposed goal task."""
+    """Toggles completion status for a decomposed goal task (owner-scoped)."""
+    user_id = user.id if user else 1
+    existing_task = db.query(Task).filter(Task.id == task_id).first()
+    if not existing_task:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Task not found.")
+    if existing_task.goal_id:
+        parent_goal = get_goal_by_id(db, existing_task.goal_id)
+        if parent_goal and parent_goal.user_id is not None and parent_goal.user_id != user_id:
+            raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Access denied to this task.")
     task = toggle_task_completion(db, task_id)
     if not task:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Task not found.")

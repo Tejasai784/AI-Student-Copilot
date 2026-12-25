@@ -123,7 +123,7 @@ class DocumentChunk(Base):
 
 
 class StudentSettings(Base):
-    """Singleton-style student preferences (non-secret)."""
+    """Student learning, scheduling & agent automation preferences (non-secret)."""
     __tablename__ = "student_settings"
 
     id = Column(Integer, primary_key=True, index=True)
@@ -134,6 +134,10 @@ class StudentSettings(Base):
     preferred_session_minutes = Column(Integer, default=45, nullable=False)
     weekly_study_hours = Column(Integer, default=10, nullable=False)
     theme = Column(String(20), default="light", nullable=False)
+    timezone = Column(String(60), default="Asia/Kolkata", nullable=False)
+    daily_max_study_hours = Column(Float, default=6.0, nullable=False)
+    preferred_study_windows_json = Column(Text, nullable=True)
+    auto_approve_routine_writes = Column(Boolean, default=False, nullable=False)
     created_at = Column(DateTime, default=utc_now, nullable=False)
     updated_at = Column(DateTime, default=utc_now, onupdate=utc_now, nullable=False)
 
@@ -383,16 +387,22 @@ class Task(Base):
 
 
 class AgentRun(Base):
-    """Execution run record for multi-agent workflows."""
+    """Execution run record for multi-agent workflows and Autonomous AI Study Agent 3.0."""
     __tablename__ = "agent_runs"
 
     id = Column(Integer, primary_key=True, index=True)
+    user_id = Column(Integer, ForeignKey("users.id", ondelete="CASCADE"), nullable=True, index=True)
+    conversation_id = Column(Integer, ForeignKey("conversations.id", ondelete="SET NULL"), nullable=True, index=True)
+    correlation_id = Column(String(64), nullable=True, index=True)
     agent_name = Column(String(100), nullable=False, index=True)
     input_query = Column(Text, nullable=False)
-    status = Column(String(50), default="RUNNING", nullable=False)  # RUNNING | SUCCESS | FAILED | REVISED
+    status = Column(String(50), default="RUNNING", nullable=False)  # RUNNING | SUCCESS | FAILED | REVISED | AWAITING_APPROVAL | PARTIALLY_COMPLETED | CANCELLED
+    lifecycle_state = Column(String(40), default="RECEIVED", nullable=False)
+    state_history_json = Column(Text, nullable=True)
     plan_json = Column(Text, nullable=True)
     output_result = Column(Text, nullable=True)
     execution_trace_json = Column(Text, nullable=True)
+    verification_json = Column(Text, nullable=True)
     retry_count = Column(Integer, default=0, nullable=False)
     error_message = Column(Text, nullable=True)
     started_at = Column(DateTime, default=utc_now, nullable=False)
@@ -400,20 +410,25 @@ class AgentRun(Base):
 
     tool_calls = relationship("ToolCall", back_populates="agent_run", cascade="all, delete-orphan", lazy="selectin")
     evaluations = relationship("Evaluation", back_populates="agent_run", cascade="all, delete-orphan", lazy="selectin")
+    approvals = relationship("ActionApproval", back_populates="agent_run", cascade="all, delete-orphan", lazy="selectin")
 
 
 class ToolCall(Base):
-    """Tool invocation log for safety, audit, and explainability."""
+    """Tool invocation log for safety, audit, idempotency, and explainability."""
     __tablename__ = "tool_calls"
 
     id = Column(Integer, primary_key=True, index=True)
     agent_run_id = Column(Integer, ForeignKey("agent_runs.id", ondelete="CASCADE"), nullable=True, index=True)
+    tool_call_id = Column(String(80), nullable=True, index=True)
     tool_name = Column(String(100), nullable=False, index=True)
     tool_input_json = Column(Text, nullable=False)
     tool_output_json = Column(Text, nullable=True)
     status = Column(String(50), default="SUCCESS", nullable=False)  # SUCCESS | FAILED | BLOCKED
+    error_code = Column(String(60), nullable=True)
+    idempotency_key = Column(String(120), nullable=True, index=True)
     execution_time_ms = Column(Float, default=0.0, nullable=False)
     created_at = Column(DateTime, default=utc_now, nullable=False)
+    completed_at = Column(DateTime, nullable=True)
 
     agent_run = relationship("AgentRun", back_populates="tool_calls")
 
@@ -512,3 +527,65 @@ Quiz = ExamAttempt
 Question = ExamQuestion
 Answer = ExamAnswer
 Embedding = DocumentChunk
+
+
+class StudySession(Base):
+    """Scheduled conflict-checked study block linked to a StudyPlan/Subject."""
+    __tablename__ = "study_sessions"
+
+    id = Column(Integer, primary_key=True, index=True)
+    user_id = Column(Integer, ForeignKey("users.id", ondelete="CASCADE"), nullable=True, index=True)
+    plan_id = Column(Integer, ForeignKey("study_plans.id", ondelete="CASCADE"), nullable=True, index=True)
+    goal_id = Column(Integer, ForeignKey("goals.id", ondelete="SET NULL"), nullable=True, index=True)
+    subject_id = Column(Integer, ForeignKey("subjects.id", ondelete="SET NULL"), nullable=True, index=True)
+    topic_name = Column(String(255), nullable=False)
+    unit_number = Column(Integer, nullable=True)
+    session_date = Column(Date, nullable=False, index=True)
+    start_time = Column(String(10), nullable=False)  # HH:MM (24h local)
+    end_time = Column(String(10), nullable=False)    # HH:MM (24h local)
+    duration_minutes = Column(Integer, nullable=False, default=60)
+    status = Column(String(25), default="PLANNED", nullable=False, index=True)  # PLANNED | COMPLETED | MISSED | RESCHEDULED | CANCELLED
+    source = Column(String(25), default="agent", nullable=False)
+    notes = Column(Text, nullable=True)
+    completed_at = Column(DateTime, nullable=True)
+    created_at = Column(DateTime, default=utc_now, nullable=False)
+    updated_at = Column(DateTime, default=utc_now, onupdate=utc_now, nullable=False)
+
+
+class Reminder(Base):
+    """In-app reminder for a scheduled study session, task, or deadline."""
+    __tablename__ = "reminders"
+
+    id = Column(Integer, primary_key=True, index=True)
+    user_id = Column(Integer, ForeignKey("users.id", ondelete="CASCADE"), nullable=True, index=True)
+    study_session_id = Column(Integer, ForeignKey("study_sessions.id", ondelete="CASCADE"), nullable=True, index=True)
+    study_task_id = Column(Integer, ForeignKey("study_tasks.id", ondelete="CASCADE"), nullable=True, index=True)
+    calendar_event_id = Column(Integer, ForeignKey("academic_calendar_events.id", ondelete="CASCADE"), nullable=True, index=True)
+    title = Column(String(255), nullable=False)
+    remind_at = Column(DateTime, nullable=False, index=True)
+    channel = Column(String(30), default="in_app", nullable=False)
+    status = Column(String(25), default="PENDING", nullable=False, index=True)  # PENDING | SENT | DISMISSED
+    created_at = Column(DateTime, default=utc_now, nullable=False)
+    updated_at = Column(DateTime, default=utc_now, onupdate=utc_now, nullable=False)
+
+
+class ActionApproval(Base):
+    """Approval gate & idempotent execution record for hybrid autonomous agent writes."""
+    __tablename__ = "action_approvals"
+
+    id = Column(Integer, primary_key=True, index=True)
+    approval_key = Column(String(80), unique=True, nullable=False, index=True)
+    agent_run_id = Column(Integer, ForeignKey("agent_runs.id", ondelete="CASCADE"), nullable=True, index=True)
+    user_id = Column(Integer, ForeignKey("users.id", ondelete="CASCADE"), nullable=True, index=True)
+    conversation_id = Column(Integer, ForeignKey("conversations.id", ondelete="SET NULL"), nullable=True, index=True)
+    summary = Column(Text, nullable=False)
+    affected_utilities_json = Column(Text, nullable=True)
+    proposed_actions_json = Column(Text, nullable=False)
+    preview_json = Column(Text, nullable=True)
+    status = Column(String(30), default="PENDING", nullable=False, index=True)  # PENDING | APPROVED | REJECTED | EXECUTED | PARTIALLY_COMPLETED | CANCELLED
+    execution_report_json = Column(Text, nullable=True)
+    idempotency_key = Column(String(120), unique=True, nullable=False, index=True)
+    created_at = Column(DateTime, default=utc_now, nullable=False)
+    updated_at = Column(DateTime, default=utc_now, onupdate=utc_now, nullable=False)
+
+    agent_run = relationship("AgentRun", back_populates="approvals")

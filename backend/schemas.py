@@ -2,8 +2,8 @@
 from __future__ import annotations
 
 from typing import Generic, TypeVar, Optional, List, Any, Dict
-from datetime import datetime, date
-from pydantic import BaseModel, Field, ConfigDict
+from datetime import datetime, date, timezone
+from pydantic import BaseModel, Field, ConfigDict, field_serializer
 
 T = TypeVar("T")
 
@@ -210,6 +210,8 @@ class ChatQueryRequest(BaseModel):
     conversation_id: Optional[int] = None
     attachment_ids: List[str] = Field(default_factory=list)
     preferred_provider: Optional[str] = None
+    agent_mode: Optional[bool] = None
+    auto_approve: Optional[bool] = None
 
 
 class ChatQueryResponse(BaseModel):
@@ -222,6 +224,14 @@ class ChatQueryResponse(BaseModel):
     context_chunks_used: int = 0
     conversation_id: Optional[int] = None
     attachments: List[ChatAttachmentItem] = Field(default_factory=list)
+    agent_run_id: Optional[int] = None
+    lifecycle_state: Optional[str] = None
+    approval_required: bool = False
+    approval_id: Optional[int] = None
+    approval_summary: Optional[str] = None
+    affected_utilities: List[str] = Field(default_factory=list)
+    approval_preview: Optional[Dict[str, Any]] = None
+    tool_calls: List[Dict[str, Any]] = Field(default_factory=list)
 
 
 class ChatStreamRequest(BaseModel):
@@ -231,6 +241,8 @@ class ChatStreamRequest(BaseModel):
     conversation_id: Optional[int] = None
     attachment_ids: List[str] = Field(default_factory=list)
     preferred_provider: Optional[str] = None
+    agent_mode: Optional[bool] = None
+    auto_approve: Optional[bool] = None
 
 
 class ConversationCreateRequest(BaseModel):
@@ -522,4 +534,87 @@ class CalendarSummaryResponse(BaseModel):
     today_classes: List[TimetableSlotResponse] = []
     semesters: List[str] = []
     sections: List[str] = []
+
+
+# ============================================================================
+# Autonomous Study Agent 3.0 — Sessions, Reminders & Hybrid Approvals
+# ============================================================================
+
+class AgentV3RunRequest(BaseModel):
+    query: str = Field(..., min_length=2)
+    subject_id: Optional[int] = None
+    conversation_id: Optional[int] = None
+    preferred_provider: Optional[str] = None
+    auto_approve: Optional[bool] = None
+
+
+class ApprovalDecisionRequest(BaseModel):
+    decision: str = Field("approve", description="approve | reject | cancel")
+    edited_preview: Optional[Dict[str, Any]] = None
+
+
+class ActionApprovalResponse(BaseModel):
+    id: int
+    approval_key: str
+    agent_run_id: Optional[int] = None
+    conversation_id: Optional[int] = None
+    summary: str
+    affected_utilities: List[str] = []
+    preview: Dict[str, Any] = {}
+    status: str
+    execution_result: Optional[Dict[str, Any]] = None
+    created_at: datetime
+    decided_at: Optional[datetime] = None
+
+
+class StudySessionResponse(BaseModel):
+    id: int
+    plan_id: Optional[int] = None
+    goal_id: Optional[int] = None
+    subject_id: Optional[int] = None
+    topic_name: str
+    unit_number: Optional[int] = None
+    session_date: date
+    start_time: str
+    end_time: str
+    duration_minutes: int
+    status: str
+    source: str
+    notes: Optional[str] = None
+    completed_at: Optional[datetime] = None
+
+    model_config = ConfigDict(from_attributes=True)
+
+
+class StudySessionUpdateRequest(BaseModel):
+    status: Optional[str] = None
+    session_date: Optional[date] = None
+    start_time: Optional[str] = None
+    end_time: Optional[str] = None
+    duration_minutes: Optional[int] = Field(None, ge=15, le=600)
+    notes: Optional[str] = None
+
+
+class ReminderResponse(BaseModel):
+    id: int
+    study_session_id: Optional[int] = None
+    study_task_id: Optional[int] = None
+    calendar_event_id: Optional[int] = None
+    title: str
+    remind_at: datetime
+    channel: str
+    status: str
+    created_at: datetime
+
+    @field_serializer("remind_at", "created_at")
+    def _serialize_utc(self, dt: datetime) -> str:
+        if dt.tzinfo is None:
+            dt = dt.replace(tzinfo=timezone.utc)
+        return dt.astimezone(timezone.utc).isoformat().replace("+00:00", "Z")
+
+    model_config = ConfigDict(from_attributes=True)
+
+
+class ReminderUpdateRequest(BaseModel):
+    status: str = Field(..., description="PENDING | SENT | DISMISSED | ACKNOWLEDGED")
 

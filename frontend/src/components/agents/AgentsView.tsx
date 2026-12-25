@@ -320,7 +320,37 @@ export const AgentsView: React.FC = () => {
                   <h3 className="font-heading font-semibold text-base text-ink break-words">
                     {selectedRun.input_query}
                   </h3>
+                  {selectedRun.lifecycle_state && (
+                    <div className="flex flex-wrap items-center gap-2 pt-1 text-[11px] font-mono">
+                      <span className="px-2 py-0.5 rounded-md bg-focus/10 text-focus border border-focus/20">
+                        Lifecycle: {selectedRun.lifecycle_state}
+                      </span>
+                      {selectedRun.correlation_id && (
+                        <span className="text-ink-muted">Correlation: {selectedRun.correlation_id}</span>
+                      )}
+                    </div>
+                  )}
                 </div>
+
+                {/* State Machine History */}
+                {selectedRun.state_history && selectedRun.state_history.length > 0 && (
+                  <div className="relative space-y-2">
+                    <span className="text-[11px] font-mono font-medium text-ink-muted uppercase tracking-[0.12em] block">
+                      State Transitions
+                    </span>
+                    <div className="flex flex-wrap gap-1.5">
+                      {selectedRun.state_history.map((st, idx) => (
+                        <span
+                          key={`${st.state}-${idx}`}
+                          title={st.note || st.timestamp}
+                          className="px-2.5 py-1 rounded-lg bg-surface/75 border border-border/70 font-mono text-[10px] text-ink"
+                        >
+                          {st.state}
+                        </span>
+                      ))}
+                    </div>
+                  </div>
+                )}
 
                 {/* Tool Calls Log */}
                 <div className="relative space-y-3">

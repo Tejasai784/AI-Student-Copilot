@@ -36,6 +36,9 @@ export const SettingsView: React.FC = () => {
     default_difficulty: 'medium',
     preferred_session_minutes: 45,
     weekly_study_hours: 10,
+    timezone: 'Asia/Kolkata',
+    daily_max_study_hours: 6,
+    auto_approve_routine_writes: false,
   });
 
   // Provider telemetry
@@ -218,7 +221,7 @@ export const SettingsView: React.FC = () => {
   const openaiTone: 'good' | 'weak' | 'muted' =
     telemetry?.openai.connection === 'SUCCESS'
       ? 'good'
-      : telemetry?.openai.connection === 'FAILED'
+      : telemetry?.openai.connection === 'FAILED' || telemetry?.openai.connection === 'NO CREDITS'
       ? 'weak'
       : 'muted';
 
@@ -428,23 +431,78 @@ export const SettingsView: React.FC = () => {
                   </div>
                 </div>
 
-                <div>
-                  <label className="block font-medium text-ink mb-1.5">
-                    Weekly Target Study Hours
+                <div className="grid grid-cols-2 gap-3">
+                  <div>
+                    <label className="block font-medium text-ink mb-1.5">
+                      Weekly Target Study Hours
+                    </label>
+                    <input
+                      type="number"
+                      min="1"
+                      max="60"
+                      value={settingsData.weekly_study_hours}
+                      onChange={(e) =>
+                        setSettingsData({
+                          ...settingsData,
+                          weekly_study_hours: Number(e.target.value),
+                        })
+                      }
+                      className={inputClass}
+                    />
+                  </div>
+                  <div>
+                    <label className="block font-medium text-ink mb-1.5">
+                      Daily Max Study Hours
+                    </label>
+                    <input
+                      type="number"
+                      min="0.5"
+                      max="16"
+                      step="0.5"
+                      value={settingsData.daily_max_study_hours ?? 6}
+                      onChange={(e) =>
+                        setSettingsData({
+                          ...settingsData,
+                          daily_max_study_hours: Number(e.target.value),
+                        })
+                      }
+                      className={inputClass}
+                    />
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 items-end">
+                  <div>
+                    <label className="block font-medium text-ink mb-1.5">Timezone</label>
+                    <select
+                      value={settingsData.timezone || 'Asia/Kolkata'}
+                      onChange={(e) =>
+                        setSettingsData({ ...settingsData, timezone: e.target.value })
+                      }
+                      className={inputClass}
+                    >
+                      <option value="Asia/Kolkata">Asia/Kolkata (IST)</option>
+                      <option value="UTC">UTC</option>
+                      <option value="America/New_York">America/New_York (EST/EDT)</option>
+                      <option value="Europe/London">Europe/London (GMT/BST)</option>
+                    </select>
+                  </div>
+                  <label className="flex items-center gap-2.5 p-2.5 rounded-xl border border-border bg-surface/60 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={Boolean(settingsData.auto_approve_routine_writes)}
+                      onChange={(e) =>
+                        setSettingsData({
+                          ...settingsData,
+                          auto_approve_routine_writes: e.target.checked,
+                        })
+                      }
+                      className="rounded border-border text-focus focus:ring-focus"
+                    />
+                    <span className="text-[11px] font-medium text-ink">
+                      Auto-approve routine agent writes
+                    </span>
                   </label>
-                  <input
-                    type="number"
-                    min="1"
-                    max="60"
-                    value={settingsData.weekly_study_hours}
-                    onChange={(e) =>
-                      setSettingsData({
-                        ...settingsData,
-                        weekly_study_hours: Number(e.target.value),
-                      })
-                    }
-                    className={inputClass}
-                  />
                 </div>
               </div>
 
@@ -621,7 +679,9 @@ export const SettingsView: React.FC = () => {
                           (telemetry.openai.configured ? 'CONFIGURED' : 'NOT CONFIGURED')}
                       </StatusPill>
                     </div>
-                    {telemetry.openai.connection === 'FAILED' && telemetry.openai.detail && (
+                    {(telemetry.openai.connection === 'FAILED' ||
+                      telemetry.openai.connection === 'NO CREDITS') &&
+                      telemetry.openai.detail && (
                       <div className="flex items-start justify-between gap-3 pt-1">
                         <p className="text-[11px] text-weak line-clamp-2 flex-1 break-words">
                           {telemetry.openai.detail}
