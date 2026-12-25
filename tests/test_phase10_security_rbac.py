@@ -21,6 +21,7 @@ ADMIN_ENDPOINTS = [
     ("GET", "/api/v1/providers/diagnostics", None),
     ("GET", "/api/v1/diagnostics/system", None),
     ("GET", "/api/diagnostics", None),
+    ("GET", "/api/v1/auth/users", None),
 ]
 
 
@@ -288,4 +289,72 @@ def test_case_insensitive_username_and_email_login(rbac_client):
 
     # Inactive user must return 403
     assert client.post("/api/v1/auth/login", json={"username": "inactive_admin_rbac", "password": "AdminPass123!"}).status_code == 403
+
+
+def test_auth_session_strict_gate_and_profile_details(rbac_client):
+    client, _ = rbac_client
+
+    # Strictly requires authentication (must not fall back to user #1)
+    assert client.get("/api/v1/auth/session").status_code == 401
+    assert (
+        client.get("/api/v1/auth/session", headers={"Authorization": "Bearer bad-token"}).status_code
+        == 401
+    )
+
+    reg = client.post(
+        "/api/v1/auth/register",
+        json={
+            "username": "NewScholar_01",
+            "password": "StrongPassword123!",
+            "full_name": "Ananya Rao",
+            "email": "ananya@example.com",
+            "course": "B.Tech Honors",
+            "branch": "AI & Data Science",
+            "year": "3rd Year",
+            "semester": "5th Semester",
+        },
+    )
+    assert reg.status_code == 200
+
+    login = client.post(
+        "/api/v1/auth/login",
+        json={"username": "NewScholar_01", "password": "StrongPassword123!"},
+    )
+    assert login.status_code == 200
+    token = login.json()["data"]["access_token"]
+
+    sess = client.get("/api/v1/auth/session", headers={"Authorization": f"Bearer {token}"})
+    assert sess.status_code == 200
+    data = sess.json()["data"]
+    assert data["user"]["username"] == "NewScholar_01"
+    assert data["user"]["full_name"] == "Ananya Rao"
+    assert data["user"]["email"] == "ananya@example.com"
+    assert data["user"]["role"] == "student"
+    assert data["profile"]["name"] == "Ananya Rao"
+    assert data["profile"]["course"] == "B.Tech Honors"
+    assert data["profile"]["branch"] == "AI & Data Science"
+    assert data["profile"]["year"] == "3rd Year"
+    assert data["profile"]["semester"] == "5th Semester"
+    assert "hashed_password" not in sess.text
+
+    # Logout clears cookies so unauthenticated session check returns 401 again
+    logout = client.post("/api/v1/auth/logout", headers={"Authorization": f"Bearer {token}"})
+    assert logout.status_code == 200
+    assert client.get("/api/v1/auth/session").status_code == 401
+
+
+def test_admin_users_directory_returns_non_secret_accounts_only(rbac_client):
+    client, _ = rbac_client
+
+    admin_headers = {"Authorization": f"Bearer {create_access_token({'sub': 'admin_rbac'})}"}
+    resp = client.get("/api/v1/auth/users", headers=admin_headers)
+    assert resp.status_code == 200
+
+    users = resp.json()["data"]
+    usernames = {u["username"] for u in users}
+    assert {"student_rbac", "admin_rbac"}.issubset(usernames)
+    assert "hashed_password" not in resp.text
+    for u in users:
+        assert "hashed_password" not in u
+        assert "password" not in u
 

@@ -2,14 +2,19 @@
 from __future__ import annotations
 
 from datetime import datetime, timezone, timedelta
-from typing import Optional
+from typing import List, Optional
 from fastapi import APIRouter, Depends, HTTPException, status, Response, Request
 from sqlalchemy import and_, func, or_
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from backend.config import settings
-from backend.deps import get_db_session, get_current_user
+from backend.deps import (
+    get_db_session,
+    get_current_user,
+    require_authenticated_user,
+    require_admin_user,
+)
 from backend.security import (
     hash_password,
     verify_password,
@@ -23,6 +28,8 @@ from backend.schemas import (
     UserLoginRequest,
     TokenResponse,
     UserResponse,
+    AuthSessionProfile,
+    AuthSessionResponse,
 )
 from database.models import User, RefreshToken, StudentProfile, StudentSettings
 
@@ -76,15 +83,20 @@ def register_user(req: UserRegisterRequest, db: Session = Depends(get_db_session
         db.add(user)
         db.flush()
 
+        clean_course = (req.course or "").strip() or "B.Tech / Undergraduate"
+        clean_branch = (req.branch or "").strip() or "Computer Science"
+        clean_year = (req.year or "").strip() or "1st Year"
+        clean_semester = (req.semester or "").strip() or "1st Semester"
+
         # Initialize isolated StudentProfile & StudentSettings persisted in the database
         db.add(
             StudentProfile(
                 user_id=user.id,
                 name=user.full_name or user.username,
-                course="B.Tech / Undergraduate",
-                branch="Computer Science",
-                year="1st Year",
-                semester="1st Semester",
+                course=clean_course,
+                branch=clean_branch,
+                year=clean_year,
+                semester=clean_semester,
             )
         )
         db.add(StudentSettings(user_id=user.id))
@@ -290,3 +302,32 @@ def logout_user(
 def get_current_user_profile(user: User = Depends(get_current_user)):
     """Returns the authenticated user details."""
     return ApiResponse(success=True, data=UserResponse.model_validate(user))
+
+
+@router.get("/session", response_model=ApiResponse[AuthSessionResponse])
+def get_active_auth_session(
+    user: User = Depends(require_authenticated_user),
+    db: Session = Depends(get_db_session),
+):
+    """Strict session verification endpoint used by the initial auth gate."""
+    profile = db.query(StudentProfile).filter(StudentProfile.user_id == user.id).first()
+    return ApiResponse(
+        success=True,
+        data=AuthSessionResponse(
+            user=UserResponse.model_validate(user),
+            profile=AuthSessionProfile.model_validate(profile) if profile else None,
+        ),
+    )
+
+
+@router.get("/users", response_model=ApiResponse[List[UserResponse]])
+def list_registered_users(
+    _admin: User = Depends(require_admin_user),
+    db: Session = Depends(get_db_session),
+):
+    """Admin-only directory of registered user accounts (never exposes password hashes)."""
+    users = db.query(User).order_by(User.id.asc()).all()
+    return ApiResponse(
+        success=True,
+        data=[UserResponse.model_validate(item) for item in users],
+    )

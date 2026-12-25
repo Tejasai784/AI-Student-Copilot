@@ -16,6 +16,11 @@ export interface AuthTokenResponse {
   user?: AuthUser;
 }
 
+export interface AuthSessionData {
+  user: AuthUser;
+  profile?: StudentProfile | null;
+}
+
 export interface StudentProfile {
   id?: number;
   name: string;

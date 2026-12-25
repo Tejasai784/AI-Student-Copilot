@@ -275,6 +275,25 @@ export const SettingsView: React.FC = () => {
               </div>
             </div>
 
+            {authUser && (
+              <div className="p-3.5 rounded-xl bg-surface-muted/60 border border-border/80 flex flex-wrap items-center justify-between gap-2 text-[11px]">
+                <div className="space-y-0.5 min-w-0">
+                  <div className="flex items-center gap-2 flex-wrap">
+                    <span className="font-mono font-semibold text-focus">@{authUser.username}</span>
+                    <span className="px-2 py-0.5 rounded-full font-mono uppercase text-[10px] bg-surface border border-border text-ink-muted">
+                      {authUser.role}
+                    </span>
+                  </div>
+                  <p className="text-ink-muted truncate">
+                    {authUser.email || 'No email linked to this account'}
+                  </p>
+                </div>
+                <span className="text-[10px] font-mono text-ink-muted">
+                  Joined {new Date(authUser.created_at).toLocaleDateString()}
+                </span>
+              </div>
+            )}
+
             <form onSubmit={handleUpdateProfile} className="flex-1 flex flex-col justify-between gap-4 text-xs">
               <div className="space-y-4">
                 <div>

@@ -31,7 +31,7 @@ import {
 } from 'lucide-react';
 import { useTheme } from '../../context/ThemeContext';
 import { api } from '../../lib/api';
-import { AuthUser, StudentProfile } from '../../types';
+import { AuthSessionData, AuthUser, StudentProfile } from '../../types';
 import { AuthModal } from '../auth/AuthModal';
 import { RadixTooltip, EASE_OUT_EXPO } from '../ui/Primitives';
 import { useInstallPrompt } from '../../hooks/useInstallPrompt';
@@ -77,27 +77,43 @@ const TAB_TITLES: Record<NavTab, string> = {
 interface AppShellProps {
   currentTab: NavTab;
   onSelectTab: (tab: NavTab) => void;
+  initialSession?: AuthSessionData | null;
   children: React.ReactNode;
 }
 
-export const AppShell: React.FC<AppShellProps> = ({ currentTab, onSelectTab, children }) => {
+export const AppShell: React.FC<AppShellProps> = ({
+  currentTab,
+  onSelectTab,
+  initialSession,
+  children,
+}) => {
   const { theme, toggleTheme } = useTheme();
   const [collapsed, setCollapsed] = useState(false);
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
-  const [profile, setProfile] = useState<StudentProfile | null>(null);
-  const [authUser, setAuthUser] = useState<AuthUser | null>(null);
+  const [profile, setProfile] = useState<StudentProfile | null>(initialSession?.profile ?? null);
+  const [authUser, setAuthUser] = useState<AuthUser | null>(initialSession?.user ?? null);
   const [authModalOpen, setAuthModalOpen] = useState(false);
   const [iosHelpOpen, setIosHelpOpen] = useState(false);
   const install = useInstallPrompt();
 
   const loadAccountAndProfile = () => {
-    Promise.all([
-      api.getProfile().catch(() => null),
-      api.getCurrentUser().catch(() => null),
-    ]).then(([p, u]) => {
-      if (p && p.name) setProfile(p);
-      setAuthUser(u);
-    });
+    api
+      .getAuthSession()
+      .then((sess) => {
+        if (sess) {
+          if (sess.profile) setProfile(sess.profile);
+          setAuthUser(sess.user);
+          return;
+        }
+        return Promise.all([
+          api.getProfile().catch(() => null),
+          api.getCurrentUser().catch(() => null),
+        ]).then(([p, u]) => {
+          if (p && p.name) setProfile(p);
+          if (u) setAuthUser(u);
+        });
+      })
+      .catch(() => {});
   };
 
   useEffect(() => {
@@ -118,14 +134,14 @@ export const AppShell: React.FC<AppShellProps> = ({ currentTab, onSelectTab, chi
     return (parts[0][0] + (parts[1]?.[0] || parts[0][1] || '')).toUpperCase();
   };
   const studentInitials = getInitials(studentName);
-  const studentBranchOrCourse = profile?.branch ? profile.branch.toUpperCase() : 'CSE';
+  const studentBranchOrCourse =
+    profile?.branch?.trim() || profile?.course?.trim() || 'Academic Workspace';
   const studentYear = profile?.year
     ? profile.year.replace(/\byear\b/i, 'Year')
     : 'Academic Workspace';
-  const studentSubtext =
-    authUser && authUser.id !== 1
-      ? `@${authUser.username} · ${studentBranchOrCourse}`
-      : `${studentBranchOrCourse} · ${studentYear}`;
+  const studentSubtext = authUser
+    ? `@${authUser.username} · ${studentBranchOrCourse}`
+    : `${studentBranchOrCourse} · ${studentYear}`;
 
   const isAdmin = (authUser?.role || '').trim().toLowerCase() === 'admin';
 
@@ -294,14 +310,14 @@ export const AppShell: React.FC<AppShellProps> = ({ currentTab, onSelectTab, chi
                 className="flex-1 py-1.5 px-2.5 rounded-lg border border-border bg-surface/80 hover:bg-surface-muted text-[11px] font-medium text-ink flex items-center justify-center gap-1.5 transition-colors"
               >
                 <LogIn size={12} className="text-focus" />
-                <span>{authUser && authUser.id !== 1 ? 'Switch Student' : 'Sign In / Register'}</span>
+                <span>{authUser ? 'Switch Student' : 'Sign In / Register'}</span>
               </button>
-              {authUser && authUser.id !== 1 && (
-                <RadixTooltip content="Sign out to default workspace" side="top">
+              {authUser && (
+                <RadixTooltip content="Sign out to login screen" side="top">
                   <button
                     type="button"
                     onClick={() => void api.logoutAccount()}
-                    className="p-1.5 rounded-lg border border-border bg-surface/80 hover:bg-weak-rose/10 text-ink-muted hover:text-weak-rose transition-colors"
+                    className="p-1.5 rounded-lg border border-border bg-surface/80 hover:bg-weak/10 text-ink-muted hover:text-weak transition-colors"
                     aria-label="Sign out"
                   >
                     <LogOut size={13} />
@@ -316,17 +332,17 @@ export const AppShell: React.FC<AppShellProps> = ({ currentTab, onSelectTab, chi
       {/* Main Content Area */}
       <div className="flex-1 flex flex-col min-w-0 h-full overflow-hidden">
         {/* Minimal Linear/Glass Top Header */}
-        <header className="h-16 border-b glass-surface-strong px-4 md:px-6 flex items-center justify-between gap-3 z-10 flex-shrink-0">
-          <div className="flex items-center gap-3 min-w-0">
+        <header className="h-16 border-b glass-surface-strong px-3 sm:px-4 md:px-6 flex items-center justify-between gap-2 z-10 flex-shrink-0 overflow-hidden">
+          <div className="flex items-center gap-2 sm:gap-3 min-w-0 flex-1">
             <button
               type="button"
               onClick={() => setMobileMenuOpen(true)}
-              className="md:hidden p-2 rounded-lg text-ink-muted hover:text-ink hover:bg-surface-muted"
+              className="md:hidden p-2 rounded-lg text-ink-muted hover:text-ink hover:bg-surface-muted flex-shrink-0"
               aria-label="Open navigation menu"
             >
               <Menu size={19} />
             </button>
-            <h1 className="font-heading font-semibold text-base md:text-lg text-ink tracking-tight truncate">
+            <h1 className="font-heading font-semibold text-sm sm:text-base md:text-lg text-ink tracking-tight truncate">
               {TAB_TITLES[currentTab] || currentTab.replace('_', ' ')}
             </h1>
 
@@ -360,21 +376,41 @@ export const AppShell: React.FC<AppShellProps> = ({ currentTab, onSelectTab, chi
             </div>
           </div>
 
-          <div className="flex items-center gap-2 md:gap-2.5 flex-shrink-0">
-            {/* Per-User AI Model Switcher (OpenAI / Gemini / Auto) */}
-            <ModelSwitcher onOpenSettings={() => onSelectTab('settings')} />
+          <div className="flex items-center gap-1.5 sm:gap-2 md:gap-2.5 flex-shrink-0">
+            {/* Per-User AI Model Switcher (shown inline on md+, inside mobile drawer on <md) */}
+            <div className="hidden md:block">
+              <ModelSwitcher onOpenSettings={() => onSelectTab('settings')} />
+            </div>
 
             {/* Student Account button */}
             <button
               type="button"
               onClick={() => setAuthModalOpen(true)}
-              className="flex items-center gap-1.5 px-2.5 sm:px-3 py-1.5 rounded-lg border border-border bg-surface/70 hover:bg-surface-muted text-xs font-medium text-ink transition-colors"
+              className="flex items-center gap-1.5 px-2 sm:px-3 py-1.5 rounded-lg border border-border bg-surface/70 hover:bg-surface-muted text-xs font-medium text-ink transition-colors"
             >
-              <LogIn size={13} className="text-focus" />
-              <span className="max-w-[96px] sm:max-w-none truncate">
-                {authUser && authUser.id !== 1 ? `@${authUser.username}` : 'Student Login'}
+              <LogIn size={13} className="text-focus flex-shrink-0" />
+              <span className="max-w-[78px] sm:max-w-[140px] md:max-w-none truncate">
+                {authUser ? `@${authUser.username}` : 'Student Login'}
               </span>
+              {authUser?.role === 'admin' && (
+                <span className="hidden sm:inline text-[9px] font-mono uppercase px-1.5 py-0.5 rounded bg-focus/12 text-focus border border-focus/20">
+                  Admin
+                </span>
+              )}
             </button>
+
+            {authUser && (
+              <RadixTooltip content="Sign out" side="bottom">
+                <button
+                  type="button"
+                  onClick={() => void api.logoutAccount()}
+                  aria-label="Sign out"
+                  className="p-1.5 rounded-lg border border-border bg-surface/70 hover:bg-weak/10 text-ink-muted hover:text-weak transition-colors"
+                >
+                  <LogOut size={14} />
+                </button>
+              </RadixTooltip>
+            )}
 
             {/* Quick Ask AI Tutor button on mobile/non-chat views */}
             {currentTab !== 'chat' && (
@@ -484,7 +520,44 @@ export const AppShell: React.FC<AppShellProps> = ({ currentTab, onSelectTab, chi
                 </div>
               ))}
             </div>
-            <div className="pt-3 border-t border-border/80 space-y-2 text-[11px] font-mono text-ink-muted">
+            <div className="pt-3 border-t border-border/80 space-y-2.5 text-[11px] font-mono text-ink-muted">
+              <div className="flex items-center justify-between gap-2 p-2.5 rounded-xl bg-surface-muted/60 border border-border/70">
+                <div className="flex items-center gap-2 min-w-0">
+                  <div className="h-7 w-7 rounded-full bg-focus/15 border border-focus/30 text-focus font-heading font-bold text-[11px] flex items-center justify-center flex-shrink-0">
+                    {studentInitials}
+                  </div>
+                  <div className="min-w-0 font-sans">
+                    <p className="text-xs font-semibold text-ink truncate">{studentName}</p>
+                    <p className="text-[10px] text-ink-muted truncate font-mono">{studentSubtext}</p>
+                  </div>
+                </div>
+                <div className="flex items-center gap-1 flex-shrink-0">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setMobileMenuOpen(false);
+                      setAuthModalOpen(true);
+                    }}
+                    aria-label="Switch Student"
+                    className="px-2 py-1 rounded-lg border border-border bg-surface text-ink text-[10px] font-sans font-semibold hover:bg-surface-muted"
+                  >
+                    Switch
+                  </button>
+                  {authUser && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setMobileMenuOpen(false);
+                        void api.logoutAccount();
+                      }}
+                      aria-label="Sign out"
+                      className="p-1.5 rounded-lg border border-border bg-surface text-weak hover:bg-weak/10"
+                    >
+                      <LogOut size={12} />
+                    </button>
+                  )}
+                </div>
+              </div>
               {install.showInstallButton && (
                 <button
                   type="button"

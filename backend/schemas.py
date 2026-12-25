@@ -25,6 +25,10 @@ class UserRegisterRequest(BaseModel):
     email: Optional[str] = None
     password: str = Field(..., min_length=6, max_length=100)
     full_name: Optional[str] = None
+    course: Optional[str] = Field(default=None, max_length=120)
+    branch: Optional[str] = Field(default=None, max_length=120)
+    year: Optional[str] = Field(default=None, max_length=60)
+    semester: Optional[str] = Field(default=None, max_length=60)
 
 
 class UserLoginRequest(BaseModel):
@@ -50,6 +54,21 @@ class UserResponse(BaseModel):
     created_at: datetime
 
     model_config = ConfigDict(from_attributes=True)
+
+
+class AuthSessionProfile(BaseModel):
+    name: str
+    course: str
+    branch: str
+    year: str
+    semester: str
+
+    model_config = ConfigDict(from_attributes=True)
+
+
+class AuthSessionResponse(BaseModel):
+    user: UserResponse
+    profile: Optional[AuthSessionProfile] = None
 
 
 class ProfileUpdateRequest(BaseModel):

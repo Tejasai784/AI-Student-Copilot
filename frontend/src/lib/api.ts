@@ -32,6 +32,7 @@ import {
   VoiceTranscribeResponse,
   AuthUser,
   AuthTokenResponse,
+  AuthSessionData,
   CalendarEventItem,
   TimetableSlotItem,
   CalendarSummaryData,
@@ -705,6 +706,10 @@ export const api = {
     password: string;
     full_name?: string;
     email?: string;
+    course?: string;
+    branch?: string;
+    year?: string;
+    semester?: string;
   }): Promise<AuthUser> {
     const res = await apiFetch(`${API_BASE}/auth/register`, {
       method: 'POST',
@@ -728,9 +733,17 @@ export const api = {
   },
 
   async logoutAccount(): Promise<void> {
+    const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
+    const timer = controller ? setTimeout(() => controller.abort(), 2500) : null;
     try {
-      await apiFetch(`${API_BASE}/auth/logout`, { method: 'POST' });
+      await apiFetch(`${API_BASE}/auth/logout`, {
+        method: 'POST',
+        signal: controller?.signal,
+      });
+    } catch {
+      // Clear local session token cleanly even if server is slow/unreachable
     } finally {
+      if (timer) clearTimeout(timer);
       setAccessToken(null);
     }
   },
@@ -738,6 +751,26 @@ export const api = {
   async getCurrentUser(): Promise<AuthUser> {
     const res = await apiFetch(`${API_BASE}/auth/me`);
     return handleResponse<AuthUser>(res);
+  },
+
+  async getAuthSession(): Promise<AuthSessionData | null> {
+    const res = await apiFetch(`${API_BASE}/auth/session`);
+    if (res.status === 401 || res.status === 403) {
+      if (typeof window !== 'undefined') {
+        try {
+          window.localStorage.removeItem(TOKEN_STORAGE_KEY);
+        } catch {
+          // ignore storage errors
+        }
+      }
+      return null;
+    }
+    return handleResponse<AuthSessionData>(res);
+  },
+
+  async listRegisteredUsers(): Promise<AuthUser[]> {
+    const res = await apiFetch(`${API_BASE}/auth/users`);
+    return handleResponse<AuthUser[]>(res);
   },
 
   // 15. Academic Calendar & Section Timetable

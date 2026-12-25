@@ -11,10 +11,13 @@ import {
   Clock,
   FileText,
   Flame,
+  GraduationCap,
+  Mail,
   Paperclip,
   Send,
   Sparkles,
   TrendingUp,
+  UserCheck,
 } from 'lucide-react';
 import {
   Area,
@@ -30,6 +33,7 @@ import {
 } from 'recharts';
 import { api } from '../../lib/api';
 import {
+  AuthSessionData,
   CalendarSummaryData,
   DashboardSummary,
   DocumentItem,
@@ -51,6 +55,7 @@ import { Separator } from '../ui/separator';
 import { Skeleton } from '../ui/skeleton';
 
 interface DashboardViewProps {
+  session?: AuthSessionData | null;
   onNavigateToChat: () => void;
   onNavigateToPlanner: () => void;
   onNavigateToQuizzes: () => void;
@@ -62,6 +67,7 @@ interface DashboardViewProps {
 }
 
 export const DashboardView: React.FC<DashboardViewProps> = ({
+  session,
   onNavigateToChat,
   onNavigateToPlanner,
   onNavigateToQuizzes,
@@ -73,6 +79,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
 }) => {
   const rootRef = useRef<HTMLDivElement>(null);
   const [data, setData] = useState<DashboardSummary | null>(null);
+  const [authSession, setAuthSession] = useState<AuthSessionData | null>(session ?? null);
   const [goals, setGoals] = useState<Goal[]>([]);
   const [studyPlan, setStudyPlan] = useState<StudyPlanItem | null>(null);
   const [weakTopics, setWeakTopics] = useState<WeakTopic[]>([]);
@@ -87,6 +94,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
     let active = true;
     Promise.all([
       api.getDashboard().catch(() => null),
+      api.getAuthSession().catch(() => null),
       api.getGoals().catch(() => []),
       api.getCurrentStudyPlan().catch(() => null),
       api.getWeakTopics().catch(() => []),
@@ -94,9 +102,10 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
       api.getDocuments().catch(() => []),
       api.getPerformance().catch(() => null),
       api.getCalendarSummary().catch(() => null),
-    ]).then(([dashData, goalList, planData, weakList, subjectList, docList, perfData, calData]) => {
+    ]).then(([dashData, sessData, goalList, planData, weakList, subjectList, docList, perfData, calData]) => {
       if (!active) return;
       if (dashData) setData(dashData);
+      if (sessData) setAuthSession(sessData);
       if (goalList) setGoals(goalList);
       if (planData) setStudyPlan(planData);
       if (weakList) setWeakTopics(weakList);
@@ -129,7 +138,19 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
     onNavigateToChat();
   };
 
-  const studentName = data?.student_name || 'Student';
+  const studentName =
+    authSession?.profile?.name ||
+    authSession?.user?.full_name ||
+    data?.student_name ||
+    authSession?.user?.username ||
+    'Student';
+  const studentUsername = authSession?.user?.username || null;
+  const studentEmail = authSession?.user?.email || null;
+  const studentRole = authSession?.user?.role || null;
+  const studentCourse = authSession?.profile?.course || data?.course || null;
+  const studentBranch = authSession?.profile?.branch || data?.branch || null;
+  const studentYear = authSession?.profile?.year || data?.year || null;
+  const studentSemester = authSession?.profile?.semester || data?.semester || null;
   const progressPct = Number(data?.study_progress ?? 0);
   const quizAccuracy = Number(data?.quiz_accuracy ?? performance?.average_percentage ?? 0);
   const totalAttempts = Number(data?.total_attempts ?? performance?.total_exams ?? 0);
@@ -218,7 +239,38 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
           <h2 className="font-heading font-bold text-2xl md:text-3xl text-ink tracking-tight">
             {getGreeting()}, {studentName}.
           </h2>
-          <p className="text-xs md:text-sm text-ink-muted mt-1">
+          {(studentUsername || studentCourse || studentBranch || studentYear || studentSemester) && (
+            <div className="flex flex-wrap items-center gap-1.5 mt-2">
+              {studentUsername && (
+                <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11px] font-mono bg-focus/10 text-focus border border-focus/20">
+                  <UserCheck size={11} />@{studentUsername}
+                </span>
+              )}
+              {studentRole && (
+                <span className="inline-flex items-center px-2 py-0.5 rounded-full text-[10px] font-mono uppercase bg-surface-muted text-ink-muted border border-border">
+                  {studentRole}
+                </span>
+              )}
+              {studentEmail && (
+                <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11px] bg-surface/80 text-ink-muted border border-border">
+                  <Mail size={11} className="text-focus" />
+                  {studentEmail}
+                </span>
+              )}
+              {(studentCourse || studentBranch) && (
+                <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11px] bg-surface/80 text-ink border border-border font-medium">
+                  <GraduationCap size={12} className="text-focus" />
+                  {[studentCourse, studentBranch].filter(Boolean).join(' · ')}
+                </span>
+              )}
+              {(studentYear || studentSemester) && (
+                <span className="inline-flex items-center px-2.5 py-0.5 rounded-full text-[11px] bg-surface-muted/80 text-ink-muted border border-border">
+                  {[studentYear, studentSemester].filter(Boolean).join(' · ')}
+                </span>
+              )}
+            </div>
+          )}
+          <p className="text-xs md:text-sm text-ink-muted mt-1.5">
             {loading ? (
               'Syncing live academic telemetry...'
             ) : (

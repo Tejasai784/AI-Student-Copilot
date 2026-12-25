@@ -8,9 +8,11 @@ import {
   Activity,
   Cpu,
   ShieldAlert,
+  ShieldCheck,
+  Users,
 } from 'lucide-react';
 import { api } from '../../lib/api';
-import { SystemDiagnosticsData } from '../../types';
+import { AuthUser, SystemDiagnosticsData } from '../../types';
 import {
   AnimatedNumber,
   BentoCard,
@@ -26,6 +28,7 @@ const getDecimalPlaces = (val: number): number => {
 
 export const DiagnosticsView: React.FC = () => {
   const [stats, setStats] = useState<SystemDiagnosticsData | null>(null);
+  const [registeredUsers, setRegisteredUsers] = useState<AuthUser[]>([]);
   const [health, setHealth] = useState<any | null>(null);
   const [authError, setAuthError] = useState<string | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
@@ -41,8 +44,11 @@ export const DiagnosticsView: React.FC = () => {
       try {
         const sData = await api.getSystemDiagnostics();
         setStats(sData);
+        const userList = await api.listRegisteredUsers().catch(() => []);
+        setRegisteredUsers(userList);
       } catch (err: any) {
         setStats(null);
+        setRegisteredUsers([]);
         const msg = String(err?.message || '');
         if (/401|403|Authentication|Administrator|Unauthorized|Forbidden/i.test(msg)) {
           setAuthError('Administrator authentication is required to view detailed infrastructure diagnostics.');
@@ -272,6 +278,96 @@ export const DiagnosticsView: React.FC = () => {
                     <span className="text-ink-muted">Total DB Chunks Count:</span>
                     <span className="text-ink sm:text-right">{stats.document_chunks_count}</span>
                   </div>
+                </div>
+              </BentoCard>
+            )}
+
+            {/* Admin-Only Registered Accounts Directory */}
+            {!authError && stats && (
+              <BentoCard delay={0.24} interactive={false} className="p-6 space-y-4">
+                <div className="flex flex-wrap items-center justify-between gap-3">
+                  <div className="flex items-center gap-2.5">
+                    <div className="h-8 w-8 rounded-lg bg-focus/10 border border-focus/20 text-focus flex items-center justify-center flex-shrink-0">
+                      <Users size={16} />
+                    </div>
+                    <div>
+                      <h3 className="font-heading font-bold text-sm text-ink">
+                        Registered User Accounts Directory
+                      </h3>
+                      <p className="text-[11px] text-ink-muted">
+                        Inspect active student and administrator accounts stored in the database
+                      </p>
+                    </div>
+                  </div>
+                  <StatusPill tone="muted" className="font-mono uppercase text-[10px]">
+                    {registeredUsers.length} {registeredUsers.length === 1 ? 'Account' : 'Accounts'}
+                  </StatusPill>
+                </div>
+
+                <div className="p-3.5 rounded-xl bg-focus/8 border border-focus/20 text-xs text-ink-muted flex items-start gap-2.5">
+                  <ShieldCheck size={16} className="text-good flex-shrink-0 mt-0.5" />
+                  <span>
+                    <strong className="text-ink">Password Security Note:</strong> User passwords are
+                    never stored or readable in plaintext. Every password is protected using
+                    salted one-way PBKDF2-HMAC-SHA256 hashing before saving to the database.
+                  </span>
+                </div>
+
+                <div className="glass-surface border rounded-2xl overflow-x-auto">
+                  <table className="w-full text-left border-collapse text-xs">
+                    <thead>
+                      <tr className="border-b border-border/70 text-[10px] font-mono uppercase tracking-wider text-ink-muted bg-surface-muted/40">
+                        <th className="py-3 px-4">ID</th>
+                        <th className="py-3 px-4">Username</th>
+                        <th className="py-3 px-4">Full Name</th>
+                        <th className="py-3 px-4">Email</th>
+                        <th className="py-3 px-4">Role</th>
+                        <th className="py-3 px-4">Status</th>
+                        <th className="py-3 px-4">Created</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-border/50">
+                      {registeredUsers.length === 0 ? (
+                        <tr>
+                          <td colSpan={7} className="py-6 px-4 text-center text-ink-muted">
+                            No user accounts found.
+                          </td>
+                        </tr>
+                      ) : (
+                        registeredUsers.map((account) => (
+                          <tr key={account.id} className="hover:bg-surface-muted/30 transition-colors">
+                            <td className="py-3 px-4 font-mono text-ink-muted">#{account.id}</td>
+                            <td className="py-3 px-4 font-mono font-semibold text-focus">
+                              @{account.username}
+                            </td>
+                            <td className="py-3 px-4 text-ink font-medium">
+                              {account.full_name || '—'}
+                            </td>
+                            <td className="py-3 px-4 text-ink-muted">
+                              {account.email || '—'}
+                            </td>
+                            <td className="py-3 px-4">
+                              <span className="inline-flex px-2 py-0.5 rounded-full text-[10px] font-mono uppercase bg-surface-muted border border-border text-ink">
+                                {account.role}
+                              </span>
+                            </td>
+                            <td className="py-3 px-4">
+                              <StatusPill
+                                tone={account.is_active ? 'good' : 'weak'}
+                                dot
+                                className="text-[10px] py-0.5 px-2"
+                              >
+                                {account.is_active ? 'Active' : 'Inactive'}
+                              </StatusPill>
+                            </td>
+                            <td className="py-3 px-4 font-mono text-ink-muted whitespace-nowrap">
+                              {new Date(account.created_at).toLocaleDateString()}
+                            </td>
+                          </tr>
+                        ))
+                      )}
+                    </tbody>
+                  </table>
                 </div>
               </BentoCard>
             )}
