@@ -13,6 +13,7 @@ import { MaterialsView } from './components/materials/MaterialsView';
 import { SyllabusView } from './components/syllabus/SyllabusView';
 import { QuizzesView } from './components/quizzes/QuizzesView';
 import { MockExamsView } from './components/mock_exams/MockExamsView';
+import { CodeIdeView } from './components/code/CodeIdeView';
 import { PlannerView } from './components/planner/PlannerView';
 import { CalendarView } from './components/calendar/CalendarView';
 import { GoalsView } from './components/goals/GoalsView';
@@ -32,7 +33,7 @@ export const AppContent: React.FC<{ session: AuthSessionData }> = ({ session }) 
   const [pendingQuizTopic, setPendingQuizTopic] = useState<string | undefined>(undefined);
   const [pendingTutorTopic, setPendingTutorTopic] = useState<string | undefined>(undefined);
 
-  const isFullHeightTab = currentTab === 'chat';
+  const isFullHeightTab = currentTab === 'chat' || currentTab === 'code_ide';
 
   return (
     <AppShell currentTab={currentTab} onSelectTab={setCurrentTab} initialSession={session}>
@@ -83,6 +84,8 @@ export const AppContent: React.FC<{ session: AuthSessionData }> = ({ session }) 
           )}
 
           {currentTab === 'mock_exams' && <MockExamsView />}
+
+          {currentTab === 'code_ide' && <CodeIdeView />}
 
           {currentTab === 'planner' && <PlannerView />}
 

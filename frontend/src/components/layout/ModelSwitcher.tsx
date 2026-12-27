@@ -4,7 +4,7 @@ import { Check, ChevronDown, Cpu, Loader2, Settings2, Sparkles, Zap } from 'luci
 import { api } from '../../lib/api';
 import { ProviderTelemetry } from '../../types';
 
-type ProviderChoice = 'auto' | 'openai' | 'gemini';
+type ProviderChoice = 'auto' | 'gemini' | 'grok' | 'openai';
 
 const STORAGE_KEY = 'asip_preferred_provider';
 
@@ -15,7 +15,7 @@ interface ModelSwitcherProps {
 function readCachedChoice(): ProviderChoice {
   try {
     const v = (window.localStorage.getItem(STORAGE_KEY) || '').trim().toLowerCase();
-    if (v === 'openai' || v === 'gemini' || v === 'auto') return v;
+    if (v === 'gemini' || v === 'grok' || v === 'openai' || v === 'auto') return v;
   } catch {
     // ignore storage limits
   }
@@ -27,10 +27,12 @@ export const ModelSwitcher: React.FC<ModelSwitcherProps> = ({ onOpenSettings }) 
   const [choice, setChoice] = useState<ProviderChoice>(readCachedChoice);
   const [telemetry, setTelemetry] = useState<ProviderTelemetry | null>(null);
   const [fastModels, setFastModels] = useState<{
-    openai: boolean;
     gemini: boolean;
-    openai_model: string;
+    grok?: boolean;
+    openai: boolean;
     gemini_model: string;
+    grok_model?: string;
+    openai_model: string;
     preferred: string;
   } | null>(null);
   const [saving, setSaving] = useState(false);
@@ -41,7 +43,7 @@ export const ModelSwitcher: React.FC<ModelSwitcherProps> = ({ onOpenSettings }) 
       .getSettings()
       .then((stg) => {
         const pref = (stg?.preferred_provider || 'auto').trim().toLowerCase();
-        if (pref === 'openai' || pref === 'gemini' || pref === 'auto') {
+        if (pref === 'gemini' || pref === 'grok' || pref === 'openai' || pref === 'auto') {
           setChoice(pref);
           try {
             window.localStorage.setItem(STORAGE_KEY, pref);
@@ -56,10 +58,12 @@ export const ModelSwitcher: React.FC<ModelSwitcherProps> = ({ onOpenSettings }) 
       .getActiveProviderFast()
       .then((fast) => {
         setFastModels({
-          openai: fast.openai,
           gemini: fast.gemini,
-          openai_model: fast.openai_model,
+          grok: (fast as any).grok,
+          openai: fast.openai,
           gemini_model: fast.gemini_model,
+          grok_model: (fast as any).grok_model,
+          openai_model: fast.openai_model,
           preferred: fast.preferred,
         });
       })
@@ -109,49 +113,61 @@ export const ModelSwitcher: React.FC<ModelSwitcherProps> = ({ onOpenSettings }) 
     }
   };
 
-  const openaiModel = telemetry?.openai?.model || fastModels?.openai_model || 'gpt-4o-mini';
   const geminiModel = telemetry?.gemini?.model || fastModels?.gemini_model || 'gemini-3.5-flash-lite';
+  const grokModel = telemetry?.grok?.model || fastModels?.grok_model || 'grok-3-mini';
+  const openaiModel = telemetry?.openai?.model || fastModels?.openai_model || 'gpt-4o-mini';
   const serverPrimary = (
     telemetry?.preferred_provider ||
     fastModels?.preferred ||
-    'auto'
+    'gemini'
   ).toLowerCase();
 
-  const openaiConn =
-    telemetry?.openai?.connection || (fastModels?.openai ? 'READY' : 'NOT CONFIGURED');
   const geminiConn =
     telemetry?.gemini?.connection || (fastModels?.gemini ? 'READY' : 'NOT CONFIGURED');
+  const grokConn =
+    telemetry?.grok?.connection || (fastModels?.grok ? 'READY' : 'NOT CONFIGURED');
 
-  const openaiOk =
-    telemetry ? telemetry.openai.connection === 'SUCCESS' : Boolean(fastModels?.openai);
   const geminiOk =
     telemetry ? telemetry.gemini.connection === 'SUCCESS' : Boolean(fastModels?.gemini);
+  const grokOk =
+    telemetry?.grok ? telemetry.grok.connection === 'SUCCESS' : Boolean(fastModels?.grok);
+  const openaiOk =
+    telemetry ? telemetry.openai.connection === 'SUCCESS' : Boolean(fastModels?.openai);
 
-  // Determine which model is effectively active for the top-right pill label
-  const effectiveKey: 'openai' | 'gemini' | 'offline' = (() => {
+  const effectiveKey: 'gemini' | 'grok' | 'openai' | 'offline' = (() => {
+    if (choice === 'gemini') {
+      if (geminiOk) return 'gemini';
+      if (grokOk) return 'grok';
+      if (openaiOk) return 'openai';
+      return 'offline';
+    }
+    if (choice === 'grok') {
+      if (grokOk) return 'grok';
+      if (geminiOk) return 'gemini';
+      if (openaiOk) return 'openai';
+      return 'offline';
+    }
     if (choice === 'openai') {
       if (openaiOk) return 'openai';
       if (geminiOk) return 'gemini';
+      if (grokOk) return 'grok';
       return 'offline';
     }
-    if (choice === 'gemini') {
-      if (geminiOk) return 'gemini';
-      if (openaiOk) return 'openai';
-      return 'offline';
-    }
-    if (serverPrimary === 'openai') {
-      if (openaiOk) return 'openai';
+    if (serverPrimary === 'grok') {
+      if (grokOk) return 'grok';
       if (geminiOk) return 'gemini';
       return 'offline';
     }
     if (geminiOk) return 'gemini';
+    if (grokOk) return 'grok';
     if (openaiOk) return 'openai';
     return 'offline';
   })();
 
   const isFallbackActive =
-    (choice === 'openai' && effectiveKey !== 'openai' && effectiveKey !== 'offline') ||
-    (choice === 'gemini' && effectiveKey !== 'gemini' && effectiveKey !== 'offline');
+    (choice === 'gemini' && effectiveKey !== 'gemini' && effectiveKey !== 'offline') ||
+    (choice === 'grok' && effectiveKey !== 'grok' && effectiveKey !== 'offline') ||
+    (choice === 'openai' && effectiveKey !== 'openai' && effectiveKey !== 'offline');
 
   const dotClass =
     effectiveKey === 'offline'
@@ -161,17 +177,21 @@ export const ModelSwitcher: React.FC<ModelSwitcherProps> = ({ onOpenSettings }) 
       : 'bg-good animate-pulse';
 
   const shortLabel =
-    effectiveKey === 'openai'
-      ? 'OpenAI'
-      : effectiveKey === 'gemini'
+    effectiveKey === 'gemini'
       ? 'Gemini'
+      : effectiveKey === 'grok'
+      ? 'Grok'
+      : effectiveKey === 'openai'
+      ? 'OpenAI'
       : 'Offline';
 
   const desktopLabel =
-    effectiveKey === 'openai'
-      ? `OpenAI (${openaiModel})`
-      : effectiveKey === 'gemini'
+    effectiveKey === 'gemini'
       ? `Gemini (${geminiModel})`
+      : effectiveKey === 'grok'
+      ? `Grok (${grokModel})`
+      : effectiveKey === 'openai'
+      ? `OpenAI (${openaiModel})`
       : telemetry || fastModels
       ? 'Offline Mode'
       : 'Detecting...';
@@ -184,10 +204,10 @@ export const ModelSwitcher: React.FC<ModelSwitcherProps> = ({ onOpenSettings }) 
         </span>
       );
     }
-    if (conn === 'FAILED') {
+    if (conn === 'FAILED' || conn === 'NO CREDITS') {
       return (
         <span className="text-[9px] font-mono uppercase px-1.5 py-0.5 rounded-full bg-weak/12 text-weak border border-weak/25">
-          Failed
+          {conn === 'NO CREDITS' ? 'No Credits' : 'Failed'}
         </span>
       );
     }
@@ -199,7 +219,7 @@ export const ModelSwitcher: React.FC<ModelSwitcherProps> = ({ onOpenSettings }) 
   };
 
   const serverDefaultLabel =
-    serverPrimary === 'openai' ? 'OpenAI' : serverPrimary === 'gemini' ? 'Gemini' : 'Gemini → OpenAI';
+    serverPrimary === 'grok' ? 'Grok → Gemini' : serverPrimary === 'openai' ? 'OpenAI → Gemini' : 'Gemini → Grok';
 
   return (
     <Popover.Root open={open} onOpenChange={setOpen}>
@@ -244,38 +264,7 @@ export const ModelSwitcher: React.FC<ModelSwitcherProps> = ({ onOpenSettings }) 
           </div>
 
           <div className="space-y-1">
-            {/* OpenAI Option */}
-            <button
-              type="button"
-              onClick={() => void handleSelect('openai')}
-              disabled={saving}
-              className={`w-full text-left px-2.5 py-2 rounded-xl transition-colors flex items-start gap-2.5 ${
-                choice === 'openai'
-                  ? 'bg-focus/12 border border-focus/30'
-                  : 'border border-transparent hover:bg-surface-muted/70'
-              }`}
-            >
-              <div className="h-7 w-7 rounded-lg bg-violet-500/12 border border-violet-500/25 text-violet-700 dark:text-violet-300 flex items-center justify-center flex-shrink-0 mt-0.5">
-                <Zap size={13} />
-              </div>
-              <div className="flex-1 min-w-0">
-                <div className="flex items-center justify-between gap-2">
-                  <span className="text-xs font-semibold text-ink">OpenAI</span>
-                  <div className="flex items-center gap-1.5">
-                    {statusBadge(openaiConn, openaiOk)}
-                    {choice === 'openai' && <Check size={13} className="text-focus" />}
-                  </div>
-                </div>
-                <p className="text-[10px] font-mono text-ink-muted truncate">{openaiModel}</p>
-                <p className="text-[10px] text-ink-muted mt-0.5">
-                  {openaiOk
-                    ? 'Strong reasoning, quizzes & coding'
-                    : 'Unavailable — auto-falls back to Gemini'}
-                </p>
-              </div>
-            </button>
-
-            {/* Google Gemini Option */}
+            {/* Google Gemini Option (Primary) */}
             <button
               type="button"
               onClick={() => void handleSelect('gemini')}
@@ -300,8 +289,39 @@ export const ModelSwitcher: React.FC<ModelSwitcherProps> = ({ onOpenSettings }) 
                 <p className="text-[10px] font-mono text-ink-muted truncate">{geminiModel}</p>
                 <p className="text-[10px] text-ink-muted mt-0.5">
                   {geminiOk
-                    ? 'Fast explanations, vision & PDFs'
-                    : 'Unavailable — auto-falls back to OpenAI'}
+                    ? 'Primary — fast explanations, vision & PDFs'
+                    : 'Unavailable — auto-falls back to Grok'}
+                </p>
+              </div>
+            </button>
+
+            {/* xAI Grok Option (Fallback) */}
+            <button
+              type="button"
+              onClick={() => void handleSelect('grok')}
+              disabled={saving}
+              className={`w-full text-left px-2.5 py-2 rounded-xl transition-colors flex items-start gap-2.5 ${
+                choice === 'grok'
+                  ? 'bg-focus/12 border border-focus/30'
+                  : 'border border-transparent hover:bg-surface-muted/70'
+              }`}
+            >
+              <div className="h-7 w-7 rounded-lg bg-violet-500/12 border border-violet-500/25 text-violet-700 dark:text-violet-300 flex items-center justify-center flex-shrink-0 mt-0.5">
+                <Zap size={13} />
+              </div>
+              <div className="flex-1 min-w-0">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-xs font-semibold text-ink">xAI Grok</span>
+                  <div className="flex items-center gap-1.5">
+                    {statusBadge(grokConn, grokOk)}
+                    {choice === 'grok' && <Check size={13} className="text-focus" />}
+                  </div>
+                </div>
+                <p className="text-[10px] font-mono text-ink-muted truncate">{grokModel}</p>
+                <p className="text-[10px] text-ink-muted mt-0.5">
+                  {grokOk
+                    ? 'Fallback — reasoning, quizzes & coding'
+                    : 'Add XAI_API_KEY / GROK_API_KEY in Settings'}
                 </p>
               </div>
             </button>

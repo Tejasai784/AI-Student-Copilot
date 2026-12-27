@@ -115,6 +115,43 @@ _OPENAI_CLIENTS: Dict[str, Any] = {}
 _OPENAI_CLIENTS_LOCK = threading.Lock()
 _MODEL_COOLDOWN_UNTIL: Dict[Tuple[str, str], float] = {}
 _MODEL_COOLDOWN_LOCK = threading.Lock()
+_SEARCH_GROUNDING_COOLDOWN_UNTIL: Dict[Tuple[str, str], float] = {}
+_SEARCH_GROUNDING_COOLDOWN_LOCK = threading.Lock()
+
+
+def _is_google_search_grounding_allowed(api_key: str) -> bool:
+    """Skips Gemini GoogleSearch tool temporarily if the key returned 429/403/quota for grounding."""
+    test_scope = os.getenv("PYTEST_CURRENT_TEST", "")
+    key_sig = hashlib.sha256((api_key or "").encode("utf-8")).hexdigest()[:10]
+    with _SEARCH_GROUNDING_COOLDOWN_LOCK:
+        until = _SEARCH_GROUNDING_COOLDOWN_UNTIL.get((test_scope, key_sig), 0.0)
+        return time.time() >= until
+
+
+def _mark_google_search_grounding_cooldown(api_key: str, seconds: float = 600.0) -> None:
+    test_scope = os.getenv("PYTEST_CURRENT_TEST", "")
+    key_sig = hashlib.sha256((api_key or "").encode("utf-8")).hexdigest()[:10]
+    with _SEARCH_GROUNDING_COOLDOWN_LOCK:
+        _SEARCH_GROUNDING_COOLDOWN_UNTIL[(test_scope, key_sig)] = time.time() + seconds
+
+
+def _should_disable_search_tool_on_error(err_lower: str) -> bool:
+    """Detects errors caused by GoogleSearch grounding being unsupported or 0-quota on free tier."""
+    return any(
+        tok in err_lower
+        for tok in (
+            "invalid_argument",
+            "400",
+            "google_search",
+            "resource_exhausted",
+            "resourceexhausted",
+            "429",
+            "quota",
+            "billing",
+            "permission_denied",
+            "403",
+        )
+    ) or ("search" in err_lower and "not supported" in err_lower)
 
 
 def _order_models_with_cooldown(models: List[str]) -> List[str]:
@@ -137,6 +174,60 @@ def _mark_model_cooldown(model_name: str, seconds: float = 120.0) -> None:
     test_scope = os.getenv("PYTEST_CURRENT_TEST", "")
     with _MODEL_COOLDOWN_LOCK:
         _MODEL_COOLDOWN_UNTIL[(test_scope, model_name)] = time.time() + seconds
+
+
+def _extract_gemini_grounding_sources(response: Any) -> List[Dict[str, Any]]:
+    """Extracts clickable web source citations from Gemini Google Search grounding metadata."""
+    try:
+        from tools.web_research import is_safe_public_url, extract_domain
+    except Exception:
+        return []
+
+    sources: List[Dict[str, Any]] = []
+    seen_urls = set()
+
+    candidates = getattr(response, "candidates", None) or []
+    for cand in candidates:
+        gm = getattr(cand, "grounding_metadata", None)
+        if not gm:
+            continue
+        chunks = getattr(gm, "grounding_chunks", None) or []
+        supports = getattr(gm, "grounding_supports", None) or []
+
+        chunk_excerpts: Dict[int, str] = {}
+        for sup in supports:
+            seg = getattr(sup, "segment", None)
+            seg_text = (getattr(seg, "text", None) or "").strip() if seg else ""
+            indices = getattr(sup, "grounding_chunk_indices", None) or []
+            if seg_text:
+                for c_idx in indices:
+                    if c_idx not in chunk_excerpts:
+                        chunk_excerpts[c_idx] = seg_text[:320]
+
+        for idx, ch in enumerate(chunks):
+            web = getattr(ch, "web", None)
+            if not web:
+                continue
+            url = (getattr(web, "uri", None) or "").strip()
+            if not url or url in seen_urls or not is_safe_public_url(url):
+                continue
+            seen_urls.add(url)
+            title = (getattr(web, "title", None) or "").strip() or extract_domain(url) or "Google Search Result"
+            domain = extract_domain(title if "." in title and " " not in title else url) or extract_domain(url)
+            excerpt = chunk_excerpts.get(idx) or f"Verified via Google Search grounding ({domain or 'web'})."
+            sources.append({
+                "source_type": "web",
+                "title": title,
+                "document_name": title,
+                "filename": domain or title,
+                "url": url,
+                "domain": domain,
+                "page_number": 1,
+                "excerpt": excerpt,
+                "chunk_index": len(sources),
+            })
+
+    return sources
 
 
 def get_pooled_genai_client(api_key: str, timeout_ms: int = 15000):
@@ -166,20 +257,24 @@ def get_pooled_genai_client(api_key: str, timeout_ms: int = 15000):
         return client
 
 
-def get_pooled_openai_client(api_key: str, timeout: float = 15.0):
-    """Returns a reusable keep-alive OpenAI client per API key + timeout."""
+def get_pooled_openai_client(api_key: str, timeout: float = 15.0, base_url: Optional[str] = None):
+    """Returns a reusable keep-alive OpenAI-compatible client per API key + base_url + timeout."""
     from openai import OpenAI
 
     if os.getenv("PYTEST_CURRENT_TEST") or not isinstance(OpenAI, type):
-        return OpenAI(api_key=api_key)
+        return OpenAI(api_key=api_key, base_url=base_url) if base_url else OpenAI(api_key=api_key)
 
-    cache_key = f"{api_key}:{timeout}"
+    cache_key = f"{api_key}:{base_url or 'default'}:{timeout}"
     with _OPENAI_CLIENTS_LOCK:
         client = _OPENAI_CLIENTS.get(cache_key)
         if client is None:
             if len(_OPENAI_CLIENTS) >= 8:
                 _OPENAI_CLIENTS.clear()
-            client = OpenAI(api_key=api_key, timeout=timeout)
+            client = (
+                OpenAI(api_key=api_key, base_url=base_url, timeout=timeout)
+                if base_url
+                else OpenAI(api_key=api_key, timeout=timeout)
+            )
             _OPENAI_CLIENTS[cache_key] = client
         return client
 
@@ -308,6 +403,8 @@ class GeminiProvider(BaseAIProvider):
         temperature: float = 0.3,
         max_tokens: int = 2000,
         media_parts: Optional[List[Dict[str, Any]]] = None,
+        enable_web_search: bool = False,
+        grounding_sources_out: Optional[List[Dict[str, Any]]] = None,
     ) -> str:
         if not self.is_available():
             raise RuntimeError("Gemini API key is not configured.")
@@ -335,55 +432,75 @@ class GeminiProvider(BaseAIProvider):
             # Fail fast across fallback models instead of blocking 6s before switching;
             # only retry briefly on the final model.
             max_attempts = 1 if has_more_fallbacks else 2
+            use_search_tool = bool(
+                enable_web_search
+                and hasattr(types, "GoogleSearch")
+                and _is_google_search_grounding_allowed(self.api_key)
+            )
             for attempt in range(1, max_attempts + 1):
-                try:
-                    client = get_pooled_genai_client(self.api_key)
-                    config_args: Dict[str, Any] = {
-                        "temperature": temperature,
-                        "max_output_tokens": max_tokens,
-                    }
-                    if system_instruction:
-                        config_args["system_instruction"] = system_instruction
+                for _search_pass in range(2):
+                    try:
+                        client = get_pooled_genai_client(self.api_key)
+                        config_args: Dict[str, Any] = {
+                            "temperature": temperature,
+                            "max_output_tokens": max_tokens,
+                        }
+                        if system_instruction:
+                            config_args["system_instruction"] = system_instruction
+                        if use_search_tool:
+                            config_args["tools"] = [types.Tool(google_search=types.GoogleSearch())]
 
-                    response = client.models.generate_content(
-                        model=current_model,
-                        contents=contents,
-                        config=types.GenerateContentConfig(**config_args)
-                    )
-                    return response.text or ""
-                except Exception as exc:
-                    raw_err = str(exc)
-                    err_lower = raw_err.lower()
-                    is_transient = any(
-                        ind in err_lower
-                        for ind in [
-                            "503", "504", "deadline_exceeded", "deadline",
-                            "unavailable", "overloaded", "temporarily unavailable",
-                            "resourceexhausted", "429", "timed out", "timeout",
-                        ]
-                    )
-                    is_auth_error = any(
-                        ind in err_lower
-                        for ind in ["api_key_invalid", "401", "unauthenticated", "invalid api key"]
-                    )
-                    if is_auth_error:
-                        sanitized = re.sub(r'AIza[0-9A-Za-z-_]{35}', '[REDACTED]', raw_err)
-                        sanitized = re.sub(r'key=[^&\s]+', 'key=[REDACTED]', sanitized)
-                        logger.error(f"Gemini authentication error: {sanitized}")
-                        raise RuntimeError(f"Gemini API error: {sanitized}") from None
-
-                    if is_transient:
-                        _mark_model_cooldown(current_model, seconds=120.0)
-                    last_error = exc
-                    if is_transient and attempt < max_attempts:
-                        sleep_sec = 0.6
-                        logger.warning(
-                            f"Gemini model {current_model} transient error (attempt {attempt}/{max_attempts}): {raw_err}. "
-                            f"Retrying in {sleep_sec}s..."
+                        response = client.models.generate_content(
+                            model=current_model,
+                            contents=contents,
+                            config=types.GenerateContentConfig(**config_args)
                         )
-                        time.sleep(sleep_sec)
-                        continue
-                    break  # Move immediately to next fallback model
+                        if grounding_sources_out is not None:
+                            grounding_sources_out.extend(_extract_gemini_grounding_sources(response))
+                        return response.text or ""
+                    except Exception as exc:
+                        raw_err = str(exc)
+                        err_lower = raw_err.lower()
+                        if use_search_tool and _should_disable_search_tool_on_error(err_lower):
+                            # Free-tier keys return 429 RESOURCE_EXHAUSTED on GoogleSearch grounding even
+                            # when standard generate_content works cleanly. Retry immediately on the SAME
+                            # model without the tool (using retrieved web_context_block) and cool down grounding.
+                            if any(tok in err_lower for tok in ("429", "resource_exhausted", "resourceexhausted", "quota", "billing", "403", "permission_denied")):
+                                _mark_google_search_grounding_cooldown(self.api_key, seconds=600.0)
+                            use_search_tool = False
+                            logger.info(
+                                f"GoogleSearch grounding unavailable on {current_model}; retrying cleanly without Search tool using retrieved web context."
+                            )
+                            continue
+                        is_transient = any(
+                            ind in err_lower
+                            for ind in [
+                                "503", "504", "deadline_exceeded", "deadline",
+                                "unavailable", "overloaded", "temporarily unavailable",
+                                "resourceexhausted", "429", "timed out", "timeout",
+                            ]
+                        )
+                        is_auth_error = any(
+                            ind in err_lower
+                            for ind in ["api_key_invalid", "401", "unauthenticated", "invalid api key"]
+                        )
+                        if is_auth_error:
+                            sanitized = re.sub(r'AIza[0-9A-Za-z-_]{35}', '[REDACTED]', raw_err)
+                            sanitized = re.sub(r'key=[^&\s]+', 'key=[REDACTED]', sanitized)
+                            logger.error(f"Gemini authentication error: {sanitized}")
+                            raise RuntimeError(f"Gemini API error: {sanitized}") from None
+
+                        if is_transient:
+                            _mark_model_cooldown(current_model, seconds=120.0)
+                        last_error = exc
+                        if is_transient and attempt < max_attempts:
+                            sleep_sec = 0.6
+                            logger.warning(
+                                f"Gemini model {current_model} transient error (attempt {attempt}/{max_attempts}): {raw_err}. "
+                                f"Retrying in {sleep_sec}s..."
+                            )
+                            time.sleep(sleep_sec)
+                        break  # Exit _search_pass to retry outer attempt or move to fallback model
 
             logger.warning(f"Gemini model {current_model} exhausted retries. Attempting alternate model...")
 
@@ -571,8 +688,10 @@ class GeminiProvider(BaseAIProvider):
         temperature: float = 0.3,
         max_tokens: int = 2000,
         media_parts: Optional[List[Dict[str, Any]]] = None,
+        enable_web_search: bool = False,
+        on_web_sources: Optional[Any] = None,
     ) -> Generator[str, None, None]:
-        """Streams completion tokens (with optional multimodal parts) using Google GenAI SDK."""
+        """Streams completion tokens (with optional multimodal parts & Google Search grounding)."""
         if not self.is_available():
             raise RuntimeError("Gemini API key is not configured.")
         from google import genai
@@ -593,37 +712,83 @@ class GeminiProvider(BaseAIProvider):
         models_to_try = _order_models_with_cooldown(raw_models)
         client = get_pooled_genai_client(self.api_key)
         for current_model in models_to_try:
-            try:
-                config_args: Dict[str, Any] = {
-                    "temperature": temperature,
-                    "max_output_tokens": max_tokens,
-                }
-                if system_instruction:
-                    config_args["system_instruction"] = system_instruction
+            use_search_tool = bool(
+                enable_web_search
+                and hasattr(types, "GoogleSearch")
+                and _is_google_search_grounding_allowed(self.api_key)
+            )
+            for _search_pass in range(2):
+                emitted_any = False
+                collected_grounding: List[Dict[str, Any]] = []
+                seen_urls = set()
+                try:
+                    config_args: Dict[str, Any] = {
+                        "temperature": temperature,
+                        "max_output_tokens": max_tokens,
+                    }
+                    if system_instruction:
+                        config_args["system_instruction"] = system_instruction
+                    if use_search_tool:
+                        config_args["tools"] = [types.Tool(google_search=types.GoogleSearch())]
 
-                response_stream = client.models.generate_content_stream(
-                    model=current_model,
-                    contents=contents,
-                    config=types.GenerateContentConfig(**config_args)
-                )
-                for chunk in response_stream:
-                    if chunk.text:
-                        yield chunk.text
-                return
-            except Exception as exc:
-                err_low = str(exc).lower()
-                if any(
-                    ind in err_low
-                    for ind in ("503", "504", "deadline", "unavailable", "overloaded", "429", "timeout")
-                ):
-                    _mark_model_cooldown(current_model, seconds=120.0)
-                logger.warning(f"Gemini streaming failed on {current_model}: {exc}. Trying fallback...")
-                continue
+                    response_stream = client.models.generate_content_stream(
+                        model=current_model,
+                        contents=contents,
+                        config=types.GenerateContentConfig(**config_args)
+                    )
+                    for chunk in response_stream:
+                        if use_search_tool:
+                            for src in _extract_gemini_grounding_sources(chunk):
+                                if src["url"] not in seen_urls:
+                                    seen_urls.add(src["url"])
+                                    collected_grounding.append(src)
+                        if chunk.text:
+                            emitted_any = True
+                            yield chunk.text
+                    if collected_grounding and on_web_sources is not None:
+                        on_web_sources(collected_grounding)
+                    return
+                except Exception as exc:
+                    err_low = str(exc).lower()
+                    if not emitted_any and use_search_tool and _should_disable_search_tool_on_error(err_low):
+                        if any(tok in err_low for tok in ("429", "resource_exhausted", "resourceexhausted", "quota", "billing", "403", "permission_denied")):
+                            _mark_google_search_grounding_cooldown(self.api_key, seconds=600.0)
+                        use_search_tool = False
+                        logger.info(
+                            f"GoogleSearch grounding unavailable during streaming on {current_model}; retrying cleanly without Search tool."
+                        )
+                        continue
+                    if any(
+                        ind in err_low
+                        for ind in ("503", "504", "deadline", "unavailable", "overloaded", "429", "timeout")
+                    ):
+                        _mark_model_cooldown(current_model, seconds=120.0)
+                    logger.warning(f"Gemini streaming failed on {current_model}: {exc}. Trying fallback...")
+                    break
 
         # If streaming failed completely, fallback to non-streaming text generator
-        full_text = self.generate_text(
-            prompt, system_instruction, temperature, max_tokens, media_parts=media_parts
+        fb_sources: List[Dict[str, Any]] = []
+        full_text = (
+            self.generate_text(
+                prompt,
+                system_instruction,
+                temperature,
+                max_tokens,
+                media_parts=media_parts,
+                enable_web_search=enable_web_search,
+                grounding_sources_out=fb_sources,
+            )
+            if enable_web_search
+            else self.generate_text(
+                prompt,
+                system_instruction,
+                temperature,
+                max_tokens,
+                media_parts=media_parts,
+            )
         )
+        if fb_sources and on_web_sources is not None:
+            on_web_sources(fb_sources)
         words = full_text.split(" ")
         for i in range(0, len(words), 3):
             yield " ".join(words[i:i+3]) + " "
@@ -851,6 +1016,233 @@ class OpenAIProvider(BaseAIProvider):
 
 
 # ============================================================================
+# Grok Provider (xAI Fallback — OpenAI-Compatible API)
+# ============================================================================
+
+def _redact_api_secret(text: str) -> str:
+    s = re.sub(r'AIza[0-9A-Za-z-_]{35}', '[REDACTED]', text or "")
+    s = re.sub(r'key=[^&\s]+', 'key=[REDACTED]', s)
+    s = re.sub(r'sk-[A-Za-z0-9-_]{20,}', '[REDACTED]', s)
+    s = re.sub(r'xai-[A-Za-z0-9-_]{20,}', '[REDACTED]', s)
+    return s
+
+
+class GrokProvider(BaseAIProvider):
+    """xAI Grok API Provider (OpenAI-compatible endpoint: https://api.x.ai/v1).
+
+    Reads XAI_API_KEY or GROK_API_KEY and serves as the primary fallback when Gemini is unavailable.
+    """
+
+    def __init__(
+        self,
+        api_key: Optional[str] = None,
+        model: Optional[str] = None,
+        base_url: Optional[str] = None,
+    ):
+        settings.reload()
+        self.api_key = (
+            api_key
+            or os.getenv("GROQ_API_KEY")
+            or os.getenv("GROK_API_KEY")
+            or os.getenv("XAI_API_KEY")
+            or settings.GROK_API_KEY
+            or ""
+        ).strip()
+        self.model = (
+            model
+            or os.getenv("GROQ_MODEL")
+            or os.getenv("GROK_MODEL")
+            or os.getenv("XAI_MODEL")
+            or settings.GROK_MODEL
+            or "grok-3-mini"
+        ).strip()
+        self.base_url = (
+            base_url
+            or os.getenv("GROQ_BASE_URL")
+            or os.getenv("GROK_BASE_URL")
+            or os.getenv("XAI_BASE_URL")
+            or settings.GROK_BASE_URL
+            or "https://api.x.ai/v1"
+        ).strip().rstrip("/")
+
+    def is_available(self) -> bool:
+        return bool(self.api_key)
+
+    def get_model_name(self) -> str:
+        return f"Grok ({self.model})"
+
+    def test_connection(self) -> Tuple[bool, str]:
+        if not self.is_available():
+            return False, "NOT CONFIGURED: XAI_API_KEY or GROK_API_KEY is not set."
+        try:
+            client = get_pooled_openai_client(self.api_key, timeout=8.0, base_url=self.base_url)
+            client.chat.completions.create(
+                model=self.model,
+                messages=[{"role": "user", "content": "ok"}],
+                max_tokens=8,
+            )
+            return True, "SUCCESS"
+        except Exception as exc:
+            sanitized = _redact_api_secret(str(exc))
+            low = sanitized.lower()
+            if "credit" in low or "insufficient_quota" in low or "quota" in low:
+                return False, f"NO CREDITS: {sanitized}"
+            return False, f"FAILED: {sanitized}"
+
+    @staticmethod
+    def _build_user_content(prompt: str, media_parts: Optional[List[Dict[str, Any]]] = None) -> Any:
+        return OpenAIProvider._build_user_content(prompt, media_parts)
+
+    def generate_text(
+        self,
+        prompt: str,
+        system_instruction: str = "",
+        temperature: float = 0.3,
+        max_tokens: int = 2000,
+        media_parts: Optional[List[Dict[str, Any]]] = None,
+    ) -> str:
+        if not self.is_available():
+            raise RuntimeError("Grok API key is not configured.")
+        client = get_pooled_openai_client(self.api_key, timeout=60.0, base_url=self.base_url)
+        messages = []
+        if system_instruction:
+            messages.append({"role": "system", "content": system_instruction})
+        messages.append({"role": "user", "content": self._build_user_content(prompt, media_parts)})
+        resp = client.chat.completions.create(
+            model=self.model,
+            messages=messages,
+            temperature=temperature,
+            max_tokens=max_tokens,
+        )
+        return resp.choices[0].message.content or ""
+
+    def stream_text(
+        self,
+        prompt: str,
+        system_instruction: str = "",
+        temperature: float = 0.3,
+        max_tokens: int = 2000,
+        media_parts: Optional[List[Dict[str, Any]]] = None,
+    ) -> Generator[str, None, None]:
+        if not self.is_available():
+            raise RuntimeError("Grok API key is not configured.")
+        client = get_pooled_openai_client(self.api_key, timeout=60.0, base_url=self.base_url)
+        messages = []
+        if system_instruction:
+            messages.append({"role": "system", "content": system_instruction})
+        messages.append({"role": "user", "content": self._build_user_content(prompt, media_parts)})
+        stream = client.chat.completions.create(
+            model=self.model,
+            messages=messages,
+            temperature=temperature,
+            max_tokens=max_tokens,
+            stream=True,
+        )
+        for chunk in stream:
+            delta = chunk.choices[0].delta.content if chunk.choices else ""
+            if delta:
+                yield delta
+
+    def generate_with_tools(
+        self,
+        messages: List[Dict[str, Any]],
+        tools: List[Dict[str, Any]],
+        system_instruction: str = "",
+        temperature: float = 0.2,
+        max_tokens: int = 2200,
+    ) -> ToolTurnResult:
+        """Calls Grok Chat Completions API with OpenAI-compatible tool definitions."""
+        if not self.is_available():
+            raise ValueError("Grok API key is not configured.")
+        client = get_pooled_openai_client(self.api_key, timeout=30.0, base_url=self.base_url)
+        chat_msgs: List[Dict[str, Any]] = []
+        if system_instruction:
+            chat_msgs.append({"role": "system", "content": system_instruction})
+        for msg in messages:
+            role = msg.get("role", "user")
+            if role == "tool":
+                raw_res = msg.get("result")
+                out_str = raw_res if isinstance(raw_res, str) else json.dumps(raw_res, default=str)
+                chat_msgs.append({
+                    "role": "tool",
+                    "tool_call_id": str(msg.get("call_id") or f"grok_{msg.get('name', 'tool')}"),
+                    "content": out_str,
+                })
+            elif role == "assistant":
+                entry: Dict[str, Any] = {"role": "assistant", "content": str(msg.get("content") or "")}
+                tcs = msg.get("tool_calls") or []
+                if tcs:
+                    entry["tool_calls"] = [
+                        {
+                            "id": str(tc.get("call_id") or f"grok_tc_{i}"),
+                            "type": "function",
+                            "function": {
+                                "name": str(tc.get("name", "")),
+                                "arguments": tc.get("arguments") if isinstance(tc.get("arguments"), str) else json.dumps(tc.get("arguments") or {}),
+                            },
+                        }
+                        for i, tc in enumerate(tcs)
+                    ]
+                chat_msgs.append(entry)
+            else:
+                media_parts = msg.get("media_parts") or []
+                if media_parts:
+                    chat_msgs.append({"role": "user", "content": self._build_user_content(str(msg.get("content") or ""), media_parts)})
+                else:
+                    chat_msgs.append({"role": "user", "content": str(msg.get("content") or "")})
+
+        grok_tools = [
+            {
+                "type": "function",
+                "function": {
+                    "name": t["name"],
+                    "description": t.get("description", ""),
+                    "parameters": _sanitize_tool_schema(t.get("parameters") or {"type": "object", "properties": {}}),
+                },
+            }
+            for t in (tools or [])
+        ]
+        try:
+            kwargs: Dict[str, Any] = {
+                "model": self.model,
+                "messages": chat_msgs,
+                "temperature": temperature,
+                "max_tokens": max(16, int(max_tokens)),
+            }
+            if grok_tools:
+                kwargs["tools"] = grok_tools
+            resp = client.chat.completions.create(**kwargs)
+            choice_msg = resp.choices[0].message if resp.choices else None
+            calls: List[ProviderToolCall] = []
+            for tc in (getattr(choice_msg, "tool_calls", None) or []):
+                fn = getattr(tc, "function", None)
+                if not fn:
+                    continue
+                raw_args = getattr(fn, "arguments", "{}") or "{}"
+                try:
+                    parsed = json.loads(raw_args) if isinstance(raw_args, str) else dict(raw_args)
+                except json.JSONDecodeError:
+                    parsed = {"_raw": raw_args}
+                calls.append(
+                    ProviderToolCall(
+                        call_id=str(getattr(tc, "id", None) or f"grok_call_{len(calls)}"),
+                        name=str(getattr(fn, "name", "")),
+                        arguments=parsed if isinstance(parsed, dict) else {"value": parsed},
+                    )
+                )
+            return ToolTurnResult(
+                text=str(getattr(choice_msg, "content", "") or "").strip(),
+                tool_calls=calls,
+                model=self.model,
+                provider="grok",
+                response_id=getattr(resp, "id", None),
+                finish_reason="tool_calls" if calls else "stop",
+            )
+        except Exception as exc:
+            raise RuntimeError(f"Grok tool-calling error: {_redact_api_secret(str(exc))}") from None
+
+
+# ============================================================================
 # Offline Mock Provider (Deterministic Local Fallback)
 # ============================================================================
 
@@ -885,10 +1277,27 @@ class OfflineMockProvider(BaseAIProvider):
             return (
                 f"I received your attachment(s): **{names}**.\n\n"
                 "Currently the tutor is running in **Offline Mode**, so visual reading of images/scanned PDFs "
-                "requires an active **Gemini** (recommended) or **OpenAI** API key configured in **Settings**."
+                "requires an active **Gemini** (primary) or **Grok** (fallback) API key configured in **Settings**."
                 f"{doc_note}"
             )
         p_lower = prompt.lower()
+
+        # When live web research retrieved sources in offline/rate-limited fallback mode,
+        # synthesize directly from those verified multi-website excerpts with clickable links.
+        if "web research sources" in prompt.lower() and "[web result " in p_lower:
+            web_blocks = re.findall(
+                r"\[Web Result \d+\]\s*(.+?)\nURL:\s*(https?://\S+)\nDomain:\s*([^\n]+)\nRetrieved Content:\n([\s\S]*?)(?=\n\n---|\n=+\n|\Z)",
+                prompt,
+            )
+            if web_blocks:
+                parts = [
+                    "### Real-Time Web Research Summary\n",
+                    "_Note: Online AI synthesis is temporarily offline/rate-limited, so here are the key findings directly retrieved from multiple live websites:_\n",
+                ]
+                for idx_w, (title, url, domain, body) in enumerate(web_blocks[:4], start=1):
+                    snippet = re.sub(r"\s+", " ", body).strip()[:420]
+                    parts.append(f"**{idx_w}. [{title.strip()}]({url.strip()})** ({domain.strip()})\n{snippet}\n")
+                return "\n".join(parts)
 
         if any(w in p_lower for w in ["student message:", "hello", "hey"]) or re.search(r"\b(hi|hello|hey|good morning|good evening|thanks|thank you)\b", p_lower):
             if "student message:" in p_lower or len(p_lower) < 80:
@@ -1117,6 +1526,7 @@ class AIProviderManager:
 
     def _init_manager(self):
         self.gemini_circuit = CircuitBreaker(failure_threshold=3, cooldown_seconds=30.0)
+        self.grok_circuit = CircuitBreaker(failure_threshold=3, cooldown_seconds=30.0)
         self.openai_circuit = CircuitBreaker(failure_threshold=3, cooldown_seconds=30.0)
         self._telemetry_cache: Optional[Tuple[Tuple[Any, ...], float, Dict[str, Any]]] = None
         self._telemetry_ttl_seconds = 120.0
@@ -1136,7 +1546,7 @@ class AIProviderManager:
             return pref_env
         if ai_env and ai_env != "auto":
             return ai_env
-        return pref_env or ai_env or "auto"
+        return pref_env or ai_env or "gemini"
 
     def get_active_provider(self, preferred: Optional[str] = None) -> BaseAIProvider:
         """Resolves the active provider respecting configuration and circuit breakers."""
@@ -1148,6 +1558,11 @@ class AIProviderManager:
             if gemini.is_available() and self.gemini_circuit.can_attempt():
                 return gemini
 
+        elif choice == "grok":
+            grok = GrokProvider()
+            if grok.is_available() and self.grok_circuit.can_attempt():
+                return grok
+
         elif choice == "openai":
             openai_p = OpenAIProvider()
             if openai_p.is_available() and self.openai_circuit.can_attempt():
@@ -1156,10 +1571,14 @@ class AIProviderManager:
         elif choice == "offline":
             return OfflineMockProvider()
 
-        # Auto resolution chain: Gemini -> OpenAI -> Offline
+        # Primary -> fallback chain: Gemini -> Grok -> OpenAI (optional legacy) -> Offline
         gemini = GeminiProvider()
         if gemini.is_available() and self.gemini_circuit.can_attempt():
             return gemini
+
+        grok = GrokProvider()
+        if grok.is_available() and self.grok_circuit.can_attempt():
+            return grok
 
         openai_p = OpenAIProvider()
         if openai_p.is_available() and self.openai_circuit.can_attempt():
@@ -1171,9 +1590,11 @@ class AIProviderManager:
         choice = self._effective_choice(preferred)
         if choice == "offline":
             return ["offline"]
+        if choice == "grok":
+            return ["grok", "gemini", "offline"]
         if choice == "openai":
             return ["openai", "gemini", "offline"]
-        return ["gemini", "openai", "offline"]
+        return ["gemini", "grok", "openai", "offline"]
 
     def generate_text_with_resilience(
         self,
@@ -1183,13 +1604,11 @@ class AIProviderManager:
         max_tokens: int = 2000,
         media_parts: Optional[List[Dict[str, Any]]] = None,
         preferred: Optional[str] = None,
+        enable_web_search: bool = False,
+        web_sources_out: Optional[List[Dict[str, Any]]] = None,
     ) -> Tuple[str, str, str, bool]:
-        """Executes generation with configurable primary provider and fallback chain.
+        """Executes generation with Gemini primary and Grok fallback (OpenAI optional legacy).
 
-        Respects PREFERRED_PROVIDER / AI_PROVIDER:
-          - openai -> OpenAI -> Gemini -> OfflineMock
-          - gemini/auto -> Gemini -> OpenAI -> OfflineMock
-          - offline -> OfflineMock
         Returns: (text, provider_name, model_name, is_fallback)
         """
         settings.reload()
@@ -1206,13 +1625,39 @@ class AIProviderManager:
                     is_fb = attempted > 0
                     attempted += 1
                     try:
-                        text = gemini.generate_text(prompt, system_instruction, temperature, max_tokens, **extra_kwargs)
+                        gemini_kwargs = dict(extra_kwargs)
+                        if enable_web_search:
+                            gemini_kwargs["enable_web_search"] = True
+                            if web_sources_out is not None:
+                                gemini_kwargs["grounding_sources_out"] = web_sources_out
+                        text = gemini.generate_text(prompt, system_instruction, temperature, max_tokens, **gemini_kwargs)
                         duration = (time.time() - t0) * 1000
                         self.gemini_circuit.record_success(duration)
                         return text, "Gemini", gemini.model, is_fb
                     except Exception as exc:
                         self.gemini_circuit.record_failure()
                         logger.warning(f"Gemini provider failed in manager: {exc}. Trying next in chain...")
+
+            elif name == "grok":
+                grok = GrokProvider()
+                if grok.is_available() and self.grok_circuit.can_attempt():
+                    t0 = time.time()
+                    is_fb = attempted > 0
+                    attempted += 1
+                    try:
+                        text = grok.generate_text(prompt, system_instruction, temperature, max_tokens, **extra_kwargs)
+                        duration = (time.time() - t0) * 1000
+                        self.grok_circuit.record_success(duration)
+                        return text, "Grok", grok.model, is_fb
+                    except Exception as exc:
+                        err_str = str(exc).lower()
+                        if any(tok in err_str for tok in ("insufficient_quota", "credit_balance_exhausted", "no credits")):
+                            self.grok_circuit.trip_open("Grok API credit balance exhausted.")
+                        elif any(tok in err_str for tok in ("401", "expired", "invalid_api_key", "authentication")):
+                            self.grok_circuit.trip_open("Grok API key invalid or expired (401).")
+                        else:
+                            self.grok_circuit.record_failure()
+                        logger.warning(f"Grok provider failed in manager: {_redact_api_secret(str(exc))}. Trying next in chain...")
 
             elif name == "openai":
                 openai_p = OpenAIProvider()
@@ -1250,13 +1695,9 @@ class AIProviderManager:
         max_tokens: int = 2000,
         preferred: Optional[str] = None,
         media_parts: Optional[List[Dict[str, Any]]] = None,
+        enable_web_search: bool = False,
     ) -> Generator[Dict[str, Any], None, None]:
-        """
-        Executes streaming token generation with configurable primary provider and mid-stream fallback:
-          - openai -> OpenAI -> Gemini -> OfflineMock
-          - gemini/auto -> Gemini -> OpenAI -> OfflineMock
-          - offline -> OfflineMock
-        """
+        """Executes streaming generation with Gemini primary -> Grok fallback -> Offline."""
         settings.reload()
         order = self._resolve_provider_order(preferred)
         extra_kwargs: Dict[str, Any] = {"media_parts": media_parts} if media_parts else {}
@@ -1267,6 +1708,10 @@ class AIProviderManager:
                 gemini = GeminiProvider()
                 if gemini.is_available() and self.gemini_circuit.can_attempt():
                     candidates.append(("Gemini", gemini))
+            elif name == "grok":
+                grok = GrokProvider()
+                if grok.is_available() and self.grok_circuit.can_attempt():
+                    candidates.append(("Grok", grok))
             elif name == "openai":
                 openai_p = OpenAIProvider()
                 if openai_p.is_available() and self.openai_circuit.can_attempt():
@@ -1277,22 +1722,38 @@ class AIProviderManager:
             emitted_any = False
             prov_model = getattr(prov, "model", prov.get_model_name())
             next_target = candidates[idx + 1][0] if idx + 1 < len(candidates) else "Offline"
+            collected_web_sources: List[Dict[str, Any]] = []
             try:
                 yield {"type": "provider_info", "provider": label, "model": prov_model}
-                for chunk in prov.stream_text(prompt, system_instruction, temperature, max_tokens, **extra_kwargs):
+                stream_call_kwargs = dict(extra_kwargs)
+                if enable_web_search and label == "Gemini":
+                    stream_call_kwargs["enable_web_search"] = True
+                    stream_call_kwargs["on_web_sources"] = collected_web_sources.extend
+                for chunk in prov.stream_text(prompt, system_instruction, temperature, max_tokens, **stream_call_kwargs):
                     emitted_any = True
                     yield {"type": "token", "text": chunk}
                 duration = (time.time() - t0) * 1000
                 if label == "Gemini":
                     self.gemini_circuit.record_success(duration)
+                elif label == "Grok":
+                    self.grok_circuit.record_success(duration)
                 else:
                     self.openai_circuit.record_success(duration)
+                if collected_web_sources:
+                    yield {"type": "web_sources", "sources": collected_web_sources}
                 yield {"type": "done", "provider": label, "model": prov_model}
                 return
             except Exception as exc:
                 err_str = str(exc).lower()
                 if label == "Gemini":
                     self.gemini_circuit.record_failure()
+                elif label == "Grok":
+                    if any(tok in err_str for tok in ("insufficient_quota", "credit_balance_exhausted", "no credits")):
+                        self.grok_circuit.trip_open("Grok API credit balance exhausted.")
+                    elif any(tok in err_str for tok in ("401", "expired", "invalid_api_key", "authentication")):
+                        self.grok_circuit.trip_open("Grok API key invalid or expired (401).")
+                    else:
+                        self.grok_circuit.record_failure()
                 elif any(tok in err_str for tok in ("insufficient_quota", "credit_balance_exhausted")):
                     self.openai_circuit.trip_open(
                         "OpenAI API credit balance exhausted (429 insufficient_quota). Add billing credits or switch to Gemini."
@@ -1301,15 +1762,12 @@ class AIProviderManager:
                     self.openai_circuit.trip_open("OpenAI API key invalid or expired (401).")
                 else:
                     self.openai_circuit.record_failure()
-                logger.warning(f"{label} streaming failed (emitted={emitted_any}): {exc}. Triggering provider fallback...")
-                sanitized_err = re.sub(r'AIza[0-9A-Za-z-_]{35}', '[REDACTED]', str(exc))
-                sanitized_err = re.sub(r'key=[^&\s]+', 'key=[REDACTED]', sanitized_err)
-                sanitized_err = re.sub(r'sk-[0-9A-Za-z-_]{20,}', '[REDACTED]', sanitized_err)
+                logger.warning(f"{label} streaming failed (emitted={emitted_any}): {_redact_api_secret(str(exc))}. Triggering provider fallback...")
                 yield {
                     "type": "provider_switch",
                     "from_provider": label,
                     "to_provider": next_target,
-                    "reason": sanitized_err,
+                    "reason": _redact_api_secret(str(exc)),
                     "action": "restart"
                 }
 
@@ -1325,14 +1783,18 @@ class AIProviderManager:
         """Returns health, circuit states, and diagnostics (short TTL-cached per key/model signature)."""
         settings.reload()
         gemini = GeminiProvider()
+        grok = GrokProvider()
         openai_p = OpenAIProvider()
 
         sig = (
             hashlib.sha256(gemini.api_key.encode("utf-8")).hexdigest()[:12] if gemini.api_key else "",
             gemini.model,
+            hashlib.sha256(grok.api_key.encode("utf-8")).hexdigest()[:12] if grok.api_key else "",
+            grok.model,
             hashlib.sha256(openai_p.api_key.encode("utf-8")).hexdigest()[:12] if openai_p.api_key else "",
             openai_p.model,
             self.gemini_circuit.state,
+            self.grok_circuit.state,
             self.openai_circuit.state,
             self._effective_choice(),
         )
@@ -1349,28 +1811,33 @@ class AIProviderManager:
                     cached["timestamp"] = datetime.now(timezone.utc).isoformat()
                     return cached
 
-        if gemini.is_available() and openai_p.is_available():
-            with ThreadPoolExecutor(max_workers=2) as pool:
-                g_fut = pool.submit(gemini.test_connection)
-                o_fut = pool.submit(openai_p.test_connection)
-                gemini_ok, gemini_msg = g_fut.result()
-                openai_ok, openai_msg = o_fut.result()
-        else:
-            gemini_ok, gemini_msg = gemini.test_connection() if gemini.is_available() else (False, "Not configured")
-            openai_ok, openai_msg = openai_p.test_connection() if openai_p.is_available() else (False, "Not configured")
+        with ThreadPoolExecutor(max_workers=3) as pool:
+            g_fut = pool.submit(gemini.test_connection) if gemini.is_available() else None
+            x_fut = pool.submit(grok.test_connection) if grok.is_available() else None
+            o_fut = pool.submit(openai_p.test_connection) if openai_p.is_available() else None
+            gemini_ok, gemini_msg = g_fut.result() if g_fut else (False, "Not configured")
+            grok_ok, grok_msg = x_fut.result() if x_fut else (False, "Not configured")
+            openai_ok, openai_msg = o_fut.result() if o_fut else (False, "Not configured")
 
         if openai_ok and self.openai_circuit.state == "OPEN" and self.openai_circuit.last_error:
             openai_ok = False
             openai_msg = self.openai_circuit.last_error
+        if grok_ok and self.grok_circuit.state == "OPEN" and self.grok_circuit.last_error:
+            grok_ok = False
+            grok_msg = self.grok_circuit.last_error
 
         active = self.get_active_provider()
-        if isinstance(active, OpenAIProvider) and not openai_ok:
+        ok_map = {
+            GeminiProvider: gemini_ok,
+            GrokProvider: grok_ok,
+            OpenAIProvider: openai_ok,
+        }
+        if type(active) in ok_map and not ok_map[type(active)]:
             if gemini_ok:
                 active = gemini
-            else:
-                active = OfflineMockProvider()
-        elif isinstance(active, GeminiProvider) and not gemini_ok:
-            if openai_ok:
+            elif grok_ok:
+                active = grok
+            elif openai_ok:
                 active = openai_p
             else:
                 active = OfflineMockProvider()
@@ -1383,6 +1850,21 @@ class AIProviderManager:
                 "connection": "SUCCESS" if gemini_ok else ("NOT CONFIGURED" if not gemini.is_available() else "FAILED"),
                 "detail": gemini_msg,
                 "circuit": self.gemini_circuit.get_stats(),
+            },
+            "grok": {
+                "configured": grok.is_available(),
+                "model": grok.model,
+                "connection": (
+                    "SUCCESS"
+                    if grok_ok
+                    else (
+                        "NO CREDITS"
+                        if grok.is_available() and "no credits" in str(grok_msg).lower()
+                        else ("NOT CONFIGURED" if not grok.is_available() else "FAILED")
+                    )
+                ),
+                "detail": grok_msg,
+                "circuit": self.grok_circuit.get_stats(),
             },
             "openai": {
                 "configured": openai_p.is_available(),
@@ -1416,12 +1898,12 @@ class AIProviderManager:
         temperature: float = 0.2,
         max_tokens: int = 2200,
     ) -> ToolTurnResult:
-        """Executes one structured tool-calling turn with primary -> alternate online provider fallback."""
+        """Executes one structured tool-calling turn with Gemini -> Grok -> OpenAI fallback."""
         primary = self.get_active_provider(preferred=preferred)
         candidates: List[Any] = []
         seen_types = set()
 
-        for p in (primary, GeminiProvider(), OpenAIProvider(), OfflineMockProvider()):
+        for p in (primary, GeminiProvider(), GrokProvider(), OpenAIProvider(), OfflineMockProvider()):
             if p is not None and type(p).__name__ not in seen_types and p.is_available() and hasattr(p, "generate_with_tools"):
                 seen_types.add(type(p).__name__)
                 candidates.append(p)

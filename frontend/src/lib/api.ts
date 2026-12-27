@@ -33,6 +33,13 @@ import {
   AuthUser,
   AuthTokenResponse,
   AuthSessionData,
+  CodeLanguageSpec,
+  CodeExecuteResponse,
+  CodeAnalyzeStdinResponse,
+  CodeInteractiveStepResponse,
+  CodeTestCaseItem,
+  CodeTestRunResponse,
+  CodeProgramItem,
   CalendarEventItem,
   TimetableSlotItem,
   CalendarSummaryData,
@@ -543,6 +550,8 @@ export const api = {
   async configureProviders(data: {
     gemini_api_key?: string;
     gemini_model?: string;
+    grok_api_key?: string;
+    grok_model?: string;
     openai_api_key?: string;
     openai_model?: string;
     preferred_provider?: string;
@@ -771,6 +780,130 @@ export const api = {
   async listRegisteredUsers(): Promise<AuthUser[]> {
     const res = await apiFetch(`${API_BASE}/auth/users`);
     return handleResponse<AuthUser[]>(res);
+  },
+
+  // 15. Multi-Language Online Coding IDE
+  async getCodeLanguages(): Promise<CodeLanguageSpec[]> {
+    const res = await apiFetch(`${API_BASE}/code/languages`);
+    return handleResponse<CodeLanguageSpec[]>(res);
+  },
+
+  async executeCode(payload: {
+    language: string;
+    code: string;
+    stdin: string;
+  }): Promise<CodeExecuteResponse> {
+    const res = await apiFetch(`${API_BASE}/code/execute`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    });
+    return handleResponse<CodeExecuteResponse>(res);
+  },
+
+  async analyzeCodeStdin(payload: {
+    language: string;
+    code: string;
+  }): Promise<CodeAnalyzeStdinResponse> {
+    const res = await apiFetch(`${API_BASE}/code/analyze-stdin`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    });
+    return handleResponse<CodeAnalyzeStdinResponse>(res);
+  },
+
+  async runCodeInteractiveStep(payload: {
+    language: string;
+    code: string;
+    inputs: string[];
+  }): Promise<CodeInteractiveStepResponse> {
+    const res = await apiFetch(`${API_BASE}/code/interactive-step`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    });
+    return handleResponse<CodeInteractiveStepResponse>(res);
+  },
+
+  getCodeInteractiveWsUrl(): string {
+    if (typeof window !== 'undefined') {
+      const host = window.location.hostname;
+      if (host === 'localhost' || host === '127.0.0.1' || host === '::1') {
+        const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
+        return `${proto}//${window.location.host}/api/v1/code/ws/interactive`;
+      }
+    }
+    const base = ((import.meta as any).env?.VITE_API_URL || '').replace(/\/$/, '');
+    const wsBase = base.replace(/^https:/, 'wss:').replace(/^http:/, 'ws:');
+    return `${wsBase}/api/v1/code/ws/interactive`;
+  },
+
+  async runCodeTestCases(payload: {
+    language: string;
+    code: string;
+    test_cases: CodeTestCaseItem[];
+  }): Promise<CodeTestRunResponse> {
+    const res = await apiFetch(`${API_BASE}/code/test-cases/run`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    });
+    return handleResponse<CodeTestRunResponse>(res);
+  },
+
+  async getCodePrograms(language?: string): Promise<CodeProgramItem[]> {
+    const url = language
+      ? `${API_BASE}/code/programs?language=${encodeURIComponent(language)}`
+      : `${API_BASE}/code/programs`;
+    const res = await apiFetch(url);
+    return handleResponse<CodeProgramItem[]>(res);
+  },
+
+  async createCodeProgram(payload: {
+    title: string;
+    language: string;
+    code: string;
+    stdin: string;
+    companion_html?: string;
+    test_cases: CodeTestCaseItem[];
+    last_output?: string;
+    last_status?: string;
+  }): Promise<CodeProgramItem> {
+    const res = await apiFetch(`${API_BASE}/code/programs`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    });
+    return handleResponse<CodeProgramItem>(res);
+  },
+
+  async updateCodeProgram(
+    id: number,
+    payload: Partial<{
+      title: string;
+      language: string;
+      code: string;
+      stdin: string;
+      companion_html: string;
+      test_cases: CodeTestCaseItem[];
+      last_output: string;
+      last_status: string;
+    }>
+  ): Promise<CodeProgramItem> {
+    const res = await apiFetch(`${API_BASE}/code/programs/${id}`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    });
+    return handleResponse<CodeProgramItem>(res);
+  },
+
+  async deleteCodeProgram(id: number): Promise<void> {
+    const res = await apiFetch(`${API_BASE}/code/programs/${id}`, {
+      method: 'DELETE',
+    });
+    await handleResponse(res);
   },
 
   // 15. Academic Calendar & Section Timetable

@@ -14,6 +14,7 @@ from typing import List, Dict, Any, Optional
 from backend.config import settings
 from backend.logging_config import logger
 from rag.retriever import retrieve_chunks, build_context_block, RetrievalResult
+from tools.web_research import perform_live_web_research
 
 
 # ---------------------------------------------------------------------------
@@ -130,6 +131,82 @@ def filter_relevant_chunks(
     return kept
 
 
+_EXPLICIT_WEB_RE = re.compile(
+    r"\b(latest|recent|recently|current|currently|today|2024|2025|2026|2027|"
+    r"new\s+version|release\s+notes|changelog|trending|news|update|updates|"
+    r"state\s+of\s+the\s+art|sota|benchmark|benchmarks|roadmap|deprecated|"
+    r"search\s+(?:the\s+)?(?:web|online|internet)|web\s+search|look\s+up|"
+    r"from\s+the\s+internet|official\s+docs|official\s+documentation|"
+    r"research\s+papers?|cite\s+sources|sources?\s+online)\b",
+    re.I,
+)
+_WORKSPACE_ONLY_RE = re.compile(
+    r"\b(my\s+(?:subjects?|syllabus|courses?|topics?|schedule|timetable|calendar|exams?|tasks?|reminders?|goals?|weaknesses?|notes?)|"
+    r"attached\s+(?:file|files|image|images|pdf|document|screenshot)|"
+    r"uploaded\s+(?:notes?|pdf|document|file)|this\s+(?:image|pdf|document|screenshot|file))\b",
+    re.I,
+)
+
+
+def should_use_web_research(
+    query: str,
+    relevant_chunks: Optional[List[Dict[str, Any]]] = None,
+    has_attachments: bool = False,
+    syllabus_context: Optional[str] = None,
+) -> bool:
+    """Determines automatically when the AI Tutor should search live web sources.
+
+    Triggers when the question needs current information, external research,
+    or knowledge beyond uploaded course material, while skipping greetings and
+    pure local attachment/workspace-only questions.
+    """
+    clean = (query or "").strip()
+    if not clean or is_conversational_message(clean):
+        return False
+
+    explicit_web = bool(_EXPLICIT_WEB_RE.search(clean))
+    if explicit_web:
+        return True
+
+    if _WORKSPACE_ONLY_RE.search(clean):
+        return False
+
+    if has_attachments and len(clean.split()) <= 16:
+        return False
+
+    chunks = relevant_chunks or []
+    if not chunks:
+        return True
+
+    top_score = max(float(ch.get("score", 0.0) or 0.0) for ch in chunks)
+    # If local notes only weakly match and the prompt asks a conceptual/comparative research question,
+    # enrich with external sources as well.
+    return top_score < 0.58
+
+
+def merge_citation_sources(
+    base_sources: Optional[List[Dict[str, Any]]],
+    extra_sources: Optional[List[Dict[str, Any]]],
+) -> List[Dict[str, Any]]:
+    """Merges document and web citation items without duplicating identical URLs or chunks."""
+    merged: List[Dict[str, Any]] = []
+    seen_keys = set()
+
+    for src in list(base_sources or []) + list(extra_sources or []):
+        if not isinstance(src, dict):
+            continue
+        url = (src.get("url") or "").strip()
+        if url:
+            key = ("web", url)
+        else:
+            key = ("doc", src.get("document_id"), src.get("document_name") or src.get("filename"), src.get("chunk_index"))
+        if key in seen_keys:
+            continue
+        seen_keys.add(key)
+        merged.append(src)
+    return merged
+
+
 # ---------------------------------------------------------------------------
 # Response dataclass
 # ---------------------------------------------------------------------------
@@ -152,6 +229,7 @@ class TutorResponse:
     retrieval_score: float = 0.0
     answer_mode: str = DEFAULT_ANSWER_MODE
     query: str = ""
+    web_search_used: bool = False
     error: Optional[str] = None
 
 
@@ -180,6 +258,8 @@ def _call_llm(
     system_instruction: str,
     media_parts: Optional[List[Dict[str, Any]]] = None,
     preferred: Optional[str] = None,
+    enable_web_search: bool = False,
+    web_sources_out: Optional[List[Dict[str, Any]]] = None,
 ) -> tuple[str, str]:
     """
     Calls the configured AI provider respecting optional user preference with automatic fallback.
@@ -187,11 +267,20 @@ def _call_llm(
     """
     settings.reload()
     manager = AIProviderManager()
+    extra: Dict[str, Any] = {}
+    if media_parts:
+        extra["media_parts"] = media_parts
+    if preferred is not None:
+        extra["preferred"] = preferred
+    if enable_web_search:
+        extra["enable_web_search"] = True
+        if web_sources_out is not None:
+            extra["web_sources_out"] = web_sources_out
+
     text, provider_name, model_name, _is_fb = manager.generate_text_with_resilience(
         prompt=prompt,
         system_instruction=system_instruction,
-        media_parts=media_parts,
-        preferred=preferred,
+        **extra,
     )
     if provider_name == "Offline":
         raise RuntimeError("No AI service is configured.")
@@ -303,6 +392,38 @@ def _build_general_prompt(
     )
     user = f"{syllabus_part}STUDENT QUESTION: {query}"
     return system, user
+
+
+def _build_web_research_prompt(
+    query: str,
+    web_context_block: str,
+    mode_instruction: str,
+    rag_context_block: Optional[str] = None,
+    syllabus_context: Optional[str] = None,
+) -> tuple[str, str]:
+    """Builds a multi-source real-time web research synthesis prompt preserving clickable URLs."""
+    system = (
+        f"{_BASE_SYSTEM}\n\n"
+        f"Answer style: {mode_instruction}\n\n"
+        "REAL-TIME WEB RESEARCH & SYNTHESIS RULES:\n"
+        "1. First check whether each retrieved WEB RESEARCH SOURCE is actually relevant to the student's exact question.\n"
+        "2. If a retrieved source is off-topic or discusses a different concept (e.g., an unrelated Wikipedia article), IGNORE it completely — do NOT summarize it, do NOT cite it, and do NOT say 'the provided materials do not state...'. Answer directly and accurately from your own knowledge.\n"
+        "3. When retrieved sources ARE directly relevant, synthesize a clear, accurate answer and include clickable Markdown links to those URLs, e.g. [Python Docs](https://docs.python.org/...).\n"
+        "4. Never fabricate URLs, statistics, or citations not present in retrieved sources or verified search results.\n"
+        "5. Do NOT use placeholder labels like (Source 1) or [Source 2]; keep structured Markdown headings (space after ###)."
+    )
+    sections: List[str] = []
+    if syllabus_context:
+        sections.append(f"STUDENT COURSES & SYLLABUS CONTEXT:\n{syllabus_context}")
+    if rag_context_block and rag_context_block.strip():
+        sections.append(f"COURSE STUDY MATERIAL & ATTACHMENTS:\n{'='*60}\n{rag_context_block.strip()}\n{'='*60}")
+    if web_context_block and web_context_block.strip():
+        sections.append(f"WEB RESEARCH SOURCES (retrieved live across multiple websites):\n{'='*60}\n{web_context_block.strip()}\n{'='*60}")
+    sections.append(
+        f"STUDENT QUESTION: {query}\n\n"
+        "Answer the student's question accurately and directly. Only cite web pages that are directly relevant to the question — silently ignore any unrelated web pages."
+    )
+    return system, "\n\n".join(sections)
 
 
 def _build_conversational_prompt(
@@ -424,15 +545,63 @@ def get_tutor_response(
     has_material = len(relevant_chunks) > 0 or bool(attached_context and attached_context.strip())
     top_score = 1.0 if (attached_context and attached_context.strip()) else (relevant_chunks[0].get("score", 0.0) if relevant_chunks else 0.0)
 
+    # 1B. Automatic Real-Time Web Research when current/external/multi-source knowledge is needed
+    needs_web = (
+        not is_greeting
+        and should_use_web_research(
+            query,
+            relevant_chunks=relevant_chunks,
+            has_attachments=has_attachments,
+            syllabus_context=syllabus_context,
+        )
+    )
+    web_res: Dict[str, Any] = {"sources": [], "context_block": ""}
+    if needs_web:
+        try:
+            web_res = perform_live_web_research(query, max_results=4, fetch_pages=True)
+        except Exception as exc:
+            logger.warning(f"Live web research fallback skipped cleanly: {exc}")
+            web_res = {"sources": [], "context_block": ""}
+
+    web_sources: List[Dict[str, Any]] = list(web_res.get("sources") or [])
+    web_context_block: str = (web_res.get("context_block") or "").strip()
+
+    rag_sections: List[str] = []
+    if attached_context and attached_context.strip():
+        rag_sections.append(f"ATTACHED FILES IN THIS MESSAGE:\n{attached_context.strip()}")
+    if relevant_chunks:
+        rag_sections.append(build_context_block(relevant_chunks))
+    rag_context_block = "\n\n---\n\n".join(rag_sections)
+
+    local_sources = list(attached_sources or []) + (_build_sources(relevant_chunks, db_docs) if relevant_chunks else [])
+    combined_sources = merge_citation_sources(local_sources, web_sources)
+
     # 2. Check if LLM is available via unified provider factory
     settings.reload()
     provider = get_ai_provider(preferred=preferred)
     has_llm = not isinstance(provider, OfflineMockProvider) and provider.is_available()
 
-    # --- No material matched (greeting, syllabus overview, general concept, or image-only prompt) ---
-    if not has_material:
-        if not has_llm:
-            offline = OfflineMockProvider()
+    if not has_llm:
+        offline = OfflineMockProvider()
+        if web_context_block:
+            _, offline_web_prompt = _build_web_research_prompt(
+                query,
+                web_context_block,
+                mode_instruction,
+                rag_context_block=rag_context_block,
+                syllabus_context=syllabus_context,
+            )
+            return TutorResponse(
+                answer=offline.generate_text(offline_web_prompt, media_parts=media_parts),
+                source_mode="material" if has_material else "no_material",
+                sources=combined_sources,
+                model_used="offline+web" if web_sources else "offline",
+                retrieval_score=top_score,
+                query=query,
+                answer_mode=answer_mode,
+                web_search_used=bool(web_sources),
+            )
+        if not has_material:
             _, user_p = (
                 _build_conversational_prompt(query, mode_instruction, syllabus_context=syllabus_context)
                 if is_greeting
@@ -441,72 +610,21 @@ def get_tutor_response(
             return TutorResponse(
                 answer=offline.generate_text(user_p, media_parts=media_parts),
                 source_mode="general" if is_greeting else ("material" if media_parts else "no_material"),
-                sources=list(attached_sources or []),
+                sources=combined_sources,
                 model_used="offline",
                 query=query,
                 answer_mode=answer_mode,
             )
-
-        system, user = (
-            _build_conversational_prompt(query, mode_instruction, syllabus_context=syllabus_context)
-            if is_greeting
-            else _build_general_prompt(query, mode_instruction, syllabus_context=syllabus_context)
-        )
         if media_parts:
-            system += (
-                "\n\nThe student attached image(s) or scanned document(s) to this message. "
-                "Examine every visual detail carefully (equations, diagrams, handwriting, code, screenshots) and answer directly."
-            )
-        if conversation_history:
-            user = f"RECENT CONVERSATION HISTORY:\n{conversation_history}\n\n{user}"
-        try:
-            answer_text, model_label = (
-                _call_llm(user, system, media_parts=media_parts, preferred=preferred)
-                if media_parts
-                else _call_llm(user, system, preferred=preferred)
-            )
             return TutorResponse(
-                answer=clean_tutor_answer_text(answer_text),
-                source_mode="general" if is_greeting else ("material" if media_parts else "no_material"),
-                sources=list(attached_sources or []),
-                model_used=model_label,
-                retrieval_score=1.0 if media_parts else 0.0,
-                query=query,
-                answer_mode=answer_mode,
-            )
-        except RuntimeError as e:
-            return TutorResponse(
-                answer=f"Could not generate an answer: {e}",
-                source_mode="general" if is_greeting else "no_material",
-                sources=list(attached_sources or []),
-                model_used="error",
-                error=str(e),
-                query=query,
-                answer_mode=answer_mode,
-            )
-
-    # --- Material found (uploaded course docs and/or chat-attached docs) ---
-    context_sections: List[str] = []
-    if attached_context and attached_context.strip():
-        context_sections.append(f"ATTACHED FILES IN THIS MESSAGE:\n{attached_context.strip()}")
-    if relevant_chunks:
-        context_sections.append(build_context_block(relevant_chunks))
-    context_block = "\n\n---\n\n".join(context_sections)
-    sources = list(attached_sources or []) + _build_sources(relevant_chunks, db_docs)
-
-    if not has_llm:
-        if media_parts:
-            offline = OfflineMockProvider()
-            return TutorResponse(
-                answer=offline.generate_text(context_block + "\n\n" + query, media_parts=media_parts),
+                answer=offline.generate_text(rag_context_block + "\n\n" + query, media_parts=media_parts),
                 source_mode="offline",
-                sources=sources,
+                sources=combined_sources,
                 model_used="offline",
                 retrieval_score=top_score,
                 query=query,
                 answer_mode=answer_mode,
             )
-        # Offline mode: return context as the "answer" with a clear disclaimer
         offline_answer = (
             "**Note: No AI service is configured. Showing retrieved study material directly.**\n\n"
             "Add `GEMINI_API_KEY` (or `GOOGLE_API_KEY`) to your `.env` file to enable AI-generated answers.\n\n"
@@ -514,67 +632,105 @@ def get_tutor_response(
         )
         if attached_context and attached_context.strip():
             offline_answer += f"**Attached Document Content:**\n{attached_context[:2500].strip()}\n\n"
-        for i, chunk in enumerate(relevant_chunks, 1):
+        for chunk in relevant_chunks:
             page = chunk.get("page_number", "?")
             content = chunk.get("content", "").strip()
             offline_answer += f"**Notes Excerpt (Page {page}):**\n{content}\n\n"
         return TutorResponse(
             answer=offline_answer,
             source_mode="offline",
-            sources=sources,
+            sources=combined_sources,
             model_used="offline",
             retrieval_score=top_score,
             query=query,
             answer_mode=answer_mode,
         )
 
-    # LLM call with grounded context
-    system, user = _build_grounded_prompt(
-        query,
-        context_block,
-        mode_instruction,
-        syllabus_context=syllabus_context,
-    )
+    # 3. Assemble prompt & invoke LLM (with native Gemini Search Grounding when needs_web=True)
+    if is_greeting:
+        system, user = _build_conversational_prompt(query, mode_instruction, syllabus_context=syllabus_context)
+    elif needs_web:
+        system, user = _build_web_research_prompt(
+            query,
+            web_context_block,
+            mode_instruction,
+            rag_context_block=rag_context_block,
+            syllabus_context=syllabus_context,
+        )
+    elif has_material:
+        system, user = _build_grounded_prompt(
+            query,
+            rag_context_block,
+            mode_instruction,
+            syllabus_context=syllabus_context,
+        )
+    else:
+        system, user = _build_general_prompt(
+            query,
+            mode_instruction,
+            syllabus_context=syllabus_context,
+        )
+
     if media_parts:
         system += (
-            "\n\nThe student also attached image(s) or scanned document(s). "
-            "Inspect all attached visuals carefully alongside the text context above."
+            "\n\nThe student attached image(s) or scanned document(s) to this message. "
+            "Examine every visual detail carefully alongside any text or web context and answer directly."
         )
     if conversation_history:
         user = f"RECENT CONVERSATION HISTORY:\n{conversation_history}\n\n{user}"
+
+    gemini_web_sources: List[Dict[str, Any]] = []
     try:
-        answer_text, model_label = (
-            _call_llm(user, system, media_parts=media_parts)
-            if media_parts
-            else _call_llm(user, system)
+        answer_text, model_label = _call_llm(
+            user,
+            system,
+            media_parts=media_parts,
+            preferred=preferred,
+            enable_web_search=needs_web,
+            web_sources_out=gemini_web_sources if needs_web else None,
         )
+        final_sources = merge_citation_sources(combined_sources, gemini_web_sources)
         return TutorResponse(
             answer=clean_tutor_answer_text(answer_text),
-            source_mode="material",
-            sources=sources,
+            source_mode="general" if is_greeting else ("material" if (has_material or media_parts) else "no_material"),
+            sources=final_sources,
             model_used=model_label,
-            retrieval_score=top_score,
+            retrieval_score=1.0 if media_parts else top_score,
             query=query,
             answer_mode=answer_mode,
+            web_search_used=bool(needs_web or web_sources or gemini_web_sources),
         )
     except RuntimeError as e:
-        logger.error(f"LLM call failed for grounded answer: {e}")
-        # Fallback: return context text with error message
-        fallback_answer = (
-            f"**AI service error:** {e}\n\n"
-            "Here is the relevant material retrieved from your study documents:\n\n"
-            "---\n\n"
-        )
-        for i, chunk in enumerate(relevant_chunks, 1):
-            page = chunk.get("page_number", "?")
-            content = chunk.get("content", "").strip()
-            fallback_answer += f"**Notes Excerpt (Page {page}):**\n{content}\n\n"
+        logger.error(f"LLM call failed for tutor answer: {e}")
+        if web_sources or has_material:
+            parts = [f"**AI service note:** {e}\n"]
+            if web_sources:
+                parts.append("Here is the verified information retrieved from multiple web sources:\n")
+                for idx_w, ws in enumerate(web_sources[:4], start=1):
+                    parts.append(
+                        f"**{idx_w}. [{ws['title']}]({ws['url']})** ({ws['domain']})\n"
+                        f"{(ws.get('content') or ws.get('excerpt') or '')[:420]}\n"
+                    )
+            for chunk in relevant_chunks:
+                page = chunk.get("page_number", "?")
+                content = chunk.get("content", "").strip()
+                parts.append(f"**Notes Excerpt (Page {page}):**\n{content}\n")
+            return TutorResponse(
+                answer="\n".join(parts),
+                source_mode="material" if has_material else "no_material",
+                sources=combined_sources,
+                model_used="error",
+                retrieval_score=top_score,
+                error=str(e),
+                query=query,
+                answer_mode=answer_mode,
+                web_search_used=bool(web_sources),
+            )
         return TutorResponse(
-            answer=fallback_answer,
-            source_mode="material",
-            sources=sources,
+            answer=f"Could not generate an answer: {e}",
+            source_mode="general" if is_greeting else "no_material",
+            sources=combined_sources,
             model_used="error",
-            retrieval_score=top_score,
             error=str(e),
             query=query,
             answer_mode=answer_mode,

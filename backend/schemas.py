@@ -56,6 +56,7 @@ class UserResponse(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 
 
+
 class AuthSessionProfile(BaseModel):
     name: str
     course: str
@@ -64,6 +65,7 @@ class AuthSessionProfile(BaseModel):
     semester: str
 
     model_config = ConfigDict(from_attributes=True)
+
 
 
 class AuthSessionResponse(BaseModel):
@@ -92,6 +94,7 @@ class ProfileResponse(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 
 
+
 # ============================================================================
 # Subjects & Syllabus Schemas
 # ============================================================================
@@ -104,6 +107,7 @@ class TopicResponse(BaseModel):
     is_completed: bool
 
     model_config = ConfigDict(from_attributes=True)
+
 
 
 class TopicCreateRequest(BaseModel):
@@ -131,6 +135,7 @@ class SubjectResponse(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 
 
+
 # ============================================================================
 # Documents & RAG Schemas
 # ============================================================================
@@ -151,6 +156,7 @@ class DocumentResponse(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 
 
+
 class DocumentChunkResponse(BaseModel):
     id: int
     document_id: int
@@ -164,6 +170,7 @@ class DocumentChunkResponse(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 
 
+
 class DocumentStatusResponse(BaseModel):
     document_id: int
     status: str
@@ -172,6 +179,7 @@ class DocumentStatusResponse(BaseModel):
     total_chunks: int = 0
 
     model_config = ConfigDict(from_attributes=True)
+
 
 
 class ValidatedCitationResponse(BaseModel):
@@ -204,9 +212,13 @@ class DocumentSearchResponse(BaseModel):
 
 class CitationItem(BaseModel):
     document_name: str
-    page_number: int
-    excerpt: str
+    page_number: Optional[int] = 1
+    excerpt: str = ""
     chunk_id: Optional[str] = None
+    source_type: str = "document"  # "document" | "web"
+    url: Optional[str] = None
+    title: Optional[str] = None
+    domain: Optional[str] = None
 
 
 class ChatAttachmentItem(BaseModel):
@@ -283,6 +295,7 @@ class ConversationResponse(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 
 
+
 class MessageResponse(BaseModel):
     id: int
     conversation_id: int
@@ -295,6 +308,7 @@ class MessageResponse(BaseModel):
     created_at: datetime
 
     model_config = ConfigDict(from_attributes=True)
+
 
 
 # ============================================================================
@@ -322,6 +336,7 @@ class GoalResponse(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 
 
+
 class TaskResponse(BaseModel):
     id: int
     goal_id: Optional[int] = None
@@ -334,6 +349,7 @@ class TaskResponse(BaseModel):
     result_summary: Optional[str] = None
 
     model_config = ConfigDict(from_attributes=True)
+
 
 
 # ============================================================================
@@ -365,6 +381,7 @@ class StudyTaskResponse(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 
 
+
 class StudyPlanResponse(BaseModel):
     id: int
     title: str
@@ -376,6 +393,7 @@ class StudyPlanResponse(BaseModel):
     created_at: datetime
 
     model_config = ConfigDict(from_attributes=True)
+
 
 
 class QuizGenerateRequest(BaseModel):
@@ -447,6 +465,7 @@ class MemoryResponse(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 
 
+
 class ProviderDiagnosticsResponse(BaseModel):
     gemini_configured: bool
     gemini_connection: str
@@ -490,6 +509,7 @@ class CalendarEventResponse(BaseModel):
     created_at: datetime
 
     model_config = ConfigDict(from_attributes=True)
+
 
 
 class TimetableSlotCreateRequest(BaseModel):
@@ -536,6 +556,7 @@ class TimetableSlotResponse(BaseModel):
     created_at: datetime
 
     model_config = ConfigDict(from_attributes=True)
+
 
 
 class TimetableCsvImportRequest(BaseModel):
@@ -605,6 +626,7 @@ class StudySessionResponse(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 
 
+
 class StudySessionUpdateRequest(BaseModel):
     status: Optional[str] = None
     session_date: Optional[date] = None
@@ -634,6 +656,140 @@ class ReminderResponse(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 
 
+
 class ReminderUpdateRequest(BaseModel):
     status: str = Field(..., description="PENDING | SENT | DISMISSED | ACKNOWLEDGED")
 
+# ============================================================================
+# Multi-Language Online Coding IDE Schemas
+# ============================================================================
+
+class CodeTestCaseItem(BaseModel):
+    id: str = Field(default="tc-1", max_length=40)
+    name: str = Field(default="Sample Test", max_length=100)
+    input: str = Field(default="", max_length=16000)
+    expected_output: str = Field(default="", max_length=16000)
+
+
+class CodeExecuteRequest(BaseModel):
+    language: str = Field(..., min_length=1, max_length=30)
+    code: str = Field(..., max_length=65000)
+    stdin: str = Field(default="", max_length=16000)
+
+
+class CodeExecuteResponse(BaseModel):
+    ok: bool
+    language: str
+    engine_used: str
+    status: str  # Accepted | Compilation Error | Runtime Error | Time Limit Exceeded | Preview Ready | Error
+    stdout: str = ""
+    stderr: str = ""
+    compile_output: str = ""
+    exit_code: int = 0
+    time_ms: float = 0.0
+    memory_kb: Optional[float] = None
+    is_preview: bool = False
+
+
+class CodeTestRunRequest(BaseModel):
+    language: str = Field(..., min_length=1, max_length=30)
+    code: str = Field(..., max_length=65000)
+    test_cases: List[CodeTestCaseItem] = Field(default_factory=list, max_length=10)
+
+
+class CodeTestCaseResult(BaseModel):
+    id: str
+    name: str
+    input: str
+    expected_output: str
+    actual_output: str = ""
+    stderr: str = ""
+    passed: bool = False
+    status: str = "Error"
+    time_ms: float = 0.0
+
+
+class CodeTestRunResponse(BaseModel):
+    language: str
+    engine_used: str
+    passed_count: int = 0
+    total_count: int = 0
+    compile_error: str = ""
+    results: List[CodeTestCaseResult] = Field(default_factory=list)
+
+
+class CodeProgramCreateRequest(BaseModel):
+    title: str = Field(..., min_length=1, max_length=160)
+    language: str = Field(..., min_length=1, max_length=30)
+    code: str = Field(default="", max_length=65000)
+    stdin: str = Field(default="", max_length=16000)
+    companion_html: Optional[str] = Field(default=None, max_length=65000)
+    test_cases: List[CodeTestCaseItem] = Field(default_factory=list, max_length=10)
+    last_output: Optional[str] = Field(default=None, max_length=32000)
+    last_status: Optional[str] = Field(default=None, max_length=50)
+
+
+class CodeProgramUpdateRequest(BaseModel):
+    title: Optional[str] = Field(default=None, min_length=1, max_length=160)
+    language: Optional[str] = Field(default=None, min_length=1, max_length=30)
+    code: Optional[str] = Field(default=None, max_length=65000)
+    stdin: Optional[str] = Field(default=None, max_length=16000)
+    companion_html: Optional[str] = Field(default=None, max_length=65000)
+    test_cases: Optional[List[CodeTestCaseItem]] = Field(default=None, max_length=10)
+    last_output: Optional[str] = Field(default=None, max_length=32000)
+    last_status: Optional[str] = Field(default=None, max_length=50)
+
+
+class CodeStdinPromptItem(BaseModel):
+    label: str = ""
+    raw_literal: bool = False
+
+
+class CodeAnalyzeStdinRequest(BaseModel):
+    language: str = Field(..., min_length=1, max_length=30)
+    code: str = Field(..., max_length=65000)
+
+
+class CodeAnalyzeStdinResponse(BaseModel):
+    language: str
+    needs_stdin: bool = False
+    prompts: List[CodeStdinPromptItem] = Field(default_factory=list)
+    has_loop_input: bool = False
+    local_interactive_available: bool = False
+    supports_remote_step: bool = False
+
+
+class CodeInteractiveStepRequest(BaseModel):
+    language: str = Field(..., min_length=1, max_length=30)
+    code: str = Field(..., max_length=65000)
+    inputs: List[str] = Field(default_factory=list, max_length=50)
+
+
+class CodeInteractiveStepResponse(BaseModel):
+    ok: bool
+    language: str
+    engine_used: str
+    status: str
+    waiting_for_input: bool = False
+    prompt: str = ""
+    stdout: str = ""
+    stderr: str = ""
+    compile_output: str = ""
+    exit_code: int = 0
+    time_ms: float = 0.0
+
+
+class CodeProgramResponse(BaseModel):
+    id: int
+    title: str
+    language: str
+    code: str
+    stdin: str = ""
+    companion_html: Optional[str] = None
+    test_cases: List[CodeTestCaseItem] = Field(default_factory=list)
+    last_output: Optional[str] = None
+    last_status: Optional[str] = None
+    created_at: datetime
+    updated_at: datetime
+
+    model_config = ConfigDict(from_attributes=True)

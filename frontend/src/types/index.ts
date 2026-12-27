@@ -21,6 +21,104 @@ export interface AuthSessionData {
   profile?: StudentProfile | null;
 }
 
+export interface CodeTestCaseItem {
+  id: string;
+  name: string;
+  input: string;
+  expected_output: string;
+}
+
+export interface CodeLanguageSpec {
+  id: string;
+  label: string;
+  version_label: string;
+  monaco_language: string;
+  extension: string;
+  mode: 'execute' | 'preview';
+  starter_code: string;
+  default_stdin: string;
+  companion_html?: string;
+  local_interactive?: boolean;
+  sample_test_cases: CodeTestCaseItem[];
+}
+
+export interface CodeStdinPromptItem {
+  label: string;
+  raw_literal: boolean;
+}
+
+export interface CodeAnalyzeStdinResponse {
+  language: string;
+  needs_stdin: boolean;
+  prompts: CodeStdinPromptItem[];
+  has_loop_input: boolean;
+  local_interactive_available: boolean;
+  supports_remote_step: boolean;
+}
+
+export interface CodeInteractiveStepResponse {
+  ok: boolean;
+  language: string;
+  engine_used: string;
+  status: string;
+  waiting_for_input: boolean;
+  prompt: string;
+  stdout: string;
+  stderr: string;
+  compile_output: string;
+  exit_code: number;
+  time_ms: number;
+}
+
+export interface CodeExecuteResponse {
+  ok: boolean;
+  language: string;
+  engine_used: string;
+  status: string;
+  stdout: string;
+  stderr: string;
+  compile_output: string;
+  exit_code: number;
+  time_ms: number;
+  memory_kb?: number | null;
+  is_preview: boolean;
+}
+
+export interface CodeTestCaseResult {
+  id: string;
+  name: string;
+  input: string;
+  expected_output: string;
+  actual_output: string;
+  stderr: string;
+  passed: boolean;
+  status: string;
+  time_ms: number;
+}
+
+export interface CodeTestRunResponse {
+  language: string;
+  engine_used: string;
+  passed_count: number;
+  total_count: number;
+  compile_error: string;
+  results: CodeTestCaseResult[];
+}
+
+export interface CodeProgramItem {
+  id: number;
+  title: string;
+  language: string;
+  code: string;
+  stdin: string;
+  companion_html?: string | null;
+  test_cases: CodeTestCaseItem[];
+  last_output?: string | null;
+  last_status?: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
 export interface StudentProfile {
   id?: number;
   name: string;
@@ -143,9 +241,13 @@ export interface Goal {
 
 export interface CitationItem {
   document_name: string;
-  page_number: number;
+  page_number?: number;
   excerpt: string;
   chunk_id?: string;
+  source_type?: 'document' | 'web';
+  url?: string;
+  title?: string;
+  domain?: string;
 }
 
 export interface AgentStepTrace {
@@ -542,6 +644,12 @@ export interface ProviderTelemetry {
     model: string;
     connection: string;
     detail: string;
+  };
+  grok?: {
+    configured: boolean;
+    model: string;
+    connection: string;
+    detail?: string;
   };
   openai: {
     configured: boolean;

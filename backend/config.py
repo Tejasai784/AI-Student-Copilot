@@ -39,6 +39,17 @@ def reload_env() -> None:
         os.environ.pop("GEMINI_API_KEY", None)
         os.environ.pop("GOOGLE_API_KEY", None)
 
+    xai_key = (os.getenv("XAI_API_KEY") or "").strip().strip("'\"")
+    grok_key = (os.getenv("GROK_API_KEY") or "").strip().strip("'\"")
+    groq_key = (os.getenv("GROQ_API_KEY") or "").strip().strip("'\"")
+    active_grok_key = groq_key or grok_key or xai_key
+    if active_grok_key:
+        os.environ["GROK_API_KEY"] = active_grok_key
+        os.environ["XAI_API_KEY"] = active_grok_key
+    else:
+        os.environ.pop("GROK_API_KEY", None)
+        os.environ.pop("XAI_API_KEY", None)
+
 
 def update_env_file(key_values: dict[str, str]) -> None:
     """
@@ -123,6 +134,38 @@ class Settings:
         return (os.getenv("GEMINI_MODEL") or os.getenv("AI_MODEL") or "gemini-3.5-flash-lite").strip()
 
     @property
+    def GROK_API_KEY(self) -> str:
+        """Reads fallback API key from GROQ_API_KEY, GROK_API_KEY, or XAI_API_KEY."""
+        return (
+            os.getenv("GROQ_API_KEY")
+            or os.getenv("GROK_API_KEY")
+            or os.getenv("XAI_API_KEY")
+            or ""
+        ).strip()
+
+    @property
+    def XAI_API_KEY(self) -> str:
+        return self.GROK_API_KEY
+
+    @property
+    def GROK_MODEL(self) -> str:
+        return (
+            os.getenv("GROQ_MODEL")
+            or os.getenv("GROK_MODEL")
+            or os.getenv("XAI_MODEL")
+            or "grok-3-mini"
+        ).strip()
+
+    @property
+    def GROK_BASE_URL(self) -> str:
+        return (
+            os.getenv("GROQ_BASE_URL")
+            or os.getenv("GROK_BASE_URL")
+            or os.getenv("XAI_BASE_URL")
+            or "https://api.x.ai/v1"
+        ).strip().rstrip("/")
+
+    @property
     def OPENAI_API_KEY(self) -> str:
         return (os.getenv("OPENAI_API_KEY") or "").strip()
 
@@ -158,7 +201,7 @@ class Settings:
 
     @property
     def PREFERRED_PROVIDER(self) -> str:
-        return os.getenv("PREFERRED_PROVIDER", "auto").strip().lower()
+        return os.getenv("PREFERRED_PROVIDER", "gemini").strip().lower()
 
     @property
     def JWT_SECRET(self) -> str:

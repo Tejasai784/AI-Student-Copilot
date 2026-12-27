@@ -112,10 +112,10 @@ def update_settings_endpoint(
     pref = None
     if req.preferred_provider is not None:
         cleaned_pref = req.preferred_provider.strip().lower()
-        if cleaned_pref not in {"auto", "openai", "gemini"}:
+        if cleaned_pref not in {"auto", "gemini", "grok", "openai"}:
             raise HTTPException(
                 status_code=status.HTTP_400_BAD_REQUEST,
-                detail="preferred_provider must be one of: auto, openai, gemini.",
+                detail="preferred_provider must be one of: auto, gemini, grok, openai.",
             )
         pref = cleaned_pref
     if req.daily_max_study_hours is not None and not (0.5 <= req.daily_max_study_hours <= 16.0):

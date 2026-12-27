@@ -1,4 +1,4 @@
-"""Shared LLM client: Gemini primary, OpenAI fallback, offline-safe."""
+"""Shared LLM client: Gemini primary, Grok fallback, offline-safe."""
 from __future__ import annotations
 
 from typing import Optional, Tuple, Dict, Any
@@ -8,6 +8,7 @@ from backend.logging_config import logger
 from models.ai_provider import (
     get_ai_provider,
     GeminiProvider,
+    GrokProvider,
     OpenAIProvider,
     OfflineMockProvider,
     AIProviderManager
@@ -23,13 +24,16 @@ def llm_available() -> bool:
 def configured_providers() -> dict:
     settings.reload()
     gemini = GeminiProvider()
+    grok = GrokProvider()
     openai_p = OpenAIProvider()
     active_prov = get_ai_provider()
     return {
         "gemini": gemini.is_available(),
+        "grok": grok.is_available(),
         "openai": openai_p.is_available(),
         "offline": True,
         "gemini_model": settings.GEMINI_MODEL,
+        "grok_model": settings.GROK_MODEL,
         "openai_model": settings.OPENAI_MODEL,
         "embedding_model": settings.EMBEDDING_MODEL,
         "preferred": settings.PREFERRED_PROVIDER,
@@ -72,13 +76,13 @@ def get_gemini_diagnostics() -> Dict[str, str]:
 
 
 def resolve_user_provider(preferred: Optional[str]) -> Optional[str]:
-    """Returns explicit provider ('openai' | 'gemini') or None to use server default."""
+    """Returns explicit provider ('gemini' | 'grok' | 'openai') or None to use server default."""
     val = (preferred or "").strip().lower()
-    return val if val in {"openai", "gemini"} else None
+    return val if val in {"gemini", "grok", "openai"} else None
 
 
 def get_user_preferred_provider(db: Any, user_id: int, explicit: Optional[str] = None) -> Optional[str]:
-    """Resolves per-request or persisted per-user AI provider choice ('openai' | 'gemini' | None)."""
+    """Resolves per-request or persisted per-user AI provider choice ('gemini' | 'grok' | 'openai' | None)."""
     direct = resolve_user_provider(explicit)
     if direct:
         return direct

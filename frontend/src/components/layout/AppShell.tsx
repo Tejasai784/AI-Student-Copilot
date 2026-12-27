@@ -28,6 +28,7 @@ import {
   LogIn,
   LogOut,
   X,
+  Code2,
 } from 'lucide-react';
 import { useTheme } from '../../context/ThemeContext';
 import { api } from '../../lib/api';
@@ -44,6 +45,7 @@ export type NavTab =
   | 'syllabus'
   | 'quizzes'
   | 'mock_exams'
+  | 'code_ide'
   | 'planner'
   | 'calendar'
   | 'goals'
@@ -62,6 +64,7 @@ const TAB_TITLES: Record<NavTab, string> = {
   syllabus: 'Syllabus & Topics',
   quizzes: 'Practice Quizzes',
   mock_exams: 'Mock Exams',
+  code_ide: 'Code IDE',
   planner: 'Study Planner',
   calendar: 'Academic Calendar',
   goals: 'Goals & Tasks',
@@ -160,6 +163,7 @@ export const AppShell: React.FC<AppShellProps> = ({
       items: [
         { id: 'quizzes', label: 'Practice Quizzes', icon: HelpCircle },
         { id: 'mock_exams', label: 'Mock Exams', icon: Award },
+        { id: 'code_ide', label: 'Code IDE', icon: Code2 },
       ],
     },
     {
@@ -459,7 +463,7 @@ export const AppShell: React.FC<AppShellProps> = ({
         </header>
 
         {/* Scrollable / Full-height Content Body */}
-        <main className={`flex-1 bg-transparent ${currentTab === 'chat' ? 'overflow-hidden' : 'overflow-y-auto'}`}>
+        <main className={`flex-1 bg-transparent ${currentTab === 'chat' || currentTab === 'code_ide' ? 'overflow-hidden' : 'overflow-y-auto'}`}>
           {children}
         </main>
       </div>

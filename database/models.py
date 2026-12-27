@@ -589,3 +589,21 @@ class ActionApproval(Base):
     updated_at = Column(DateTime, default=utc_now, onupdate=utc_now, nullable=False)
 
     agent_run = relationship("AgentRun", back_populates="approvals")
+
+
+class CodeProgram(Base):
+    """Saved multi-language student code program and sample test cases for the Online IDE."""
+    __tablename__ = "code_programs"
+
+    id = Column(Integer, primary_key=True, index=True)
+    user_id = Column(Integer, ForeignKey("users.id", ondelete="CASCADE"), nullable=True, index=True)
+    title = Column(String(160), nullable=False)
+    language = Column(String(30), nullable=False, index=True)
+    code = Column(Text, nullable=False, default="")
+    stdin = Column(Text, nullable=False, default="")
+    companion_html = Column(Text, nullable=True)
+    test_cases_json = Column(Text, nullable=False, default="[]")
+    last_output = Column(Text, nullable=True)
+    last_status = Column(String(50), nullable=True)
+    created_at = Column(DateTime, default=utc_now, nullable=False)
+    updated_at = Column(DateTime, default=utc_now, onupdate=utc_now, nullable=False)

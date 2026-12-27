@@ -47,11 +47,15 @@ from services.tutor_service import (
     _build_grounded_prompt,
     _build_general_prompt,
     _build_conversational_prompt,
+    _build_web_research_prompt,
     _build_sources,
     clean_tutor_answer_text,
     is_conversational_message,
     filter_relevant_chunks,
+    should_use_web_research,
+    merge_citation_sources,
 )
+from tools.web_research import perform_live_web_research
 from rag.retriever import retrieve_chunks, build_context_block, RetrievalResult
 from models.ai_provider import AIProviderManager
 from agents.orchestrator import get_agent_orchestrator
@@ -389,10 +393,14 @@ def ask_ai_tutor(
 
     citations = [
         CitationItem(
-            document_name=s.get("filename", s.get("document_name", "Study Material")),
+            document_name=s.get("title") or s.get("filename", s.get("document_name", "Study Material")),
             page_number=s.get("page_number", 1) if isinstance(s.get("page_number"), int) else 1,
             excerpt=s.get("excerpt", ""),
-            chunk_id=str(s.get("chunk_index", s.get("chunk_id", "")))
+            chunk_id=str(s.get("chunk_index", s.get("chunk_id", ""))),
+            source_type=s.get("source_type", "web" if s.get("url") else "document"),
+            url=s.get("url"),
+            title=s.get("title") or s.get("document_name"),
+            domain=s.get("domain"),
         )
         for s in tutor_resp.sources
     ]
@@ -636,6 +644,7 @@ async def _stream_chat_events(
         is_greeting = is_conversational_message(clean_q) and not has_attachments
         mode_instruction = ANSWER_MODES.get(style, ANSWER_MODES[DEFAULT_ANSWER_MODE])
         sources: List[Dict[str, Any]] = []
+        needs_web = False
 
         if is_greeting:
             yield {
@@ -675,10 +684,44 @@ async def _stream_chat_events(
             )
             relevant_chunks = filter_relevant_chunks(clean_q, retrieval.chunks)
             rag_sources = _build_sources(relevant_chunks, db_docs) if relevant_chunks else []
-            sources = list(attached_sources) + rag_sources
+            sources = merge_citation_sources(attached_sources, rag_sources)
             has_material = bool(relevant_chunks or (attached_context and attached_context.strip()))
 
-            # Event: Sources / Citations (attached doc citations + matching RAG chunks)
+            # 3B. Automatic real-time web research when current info or external knowledge is needed
+            needs_web = should_use_web_research(
+                clean_q,
+                relevant_chunks=relevant_chunks,
+                has_attachments=has_attachments,
+                syllabus_context=syllabus_context,
+            )
+            web_context_block = ""
+            if needs_web:
+                yield {
+                    "event": "status",
+                    "data": json.dumps({
+                        "stage": "searching_web",
+                        "message": "Researching multiple live websites & external sources...",
+                    }),
+                }
+                yield {
+                    "event": "agent_step",
+                    "data": json.dumps({
+                        "agent": "AI Tutor",
+                        "action": "Searching live web sources and extracting key references",
+                    }),
+                }
+                try:
+                    web_res = await anyio.to_thread.run_sync(
+                        lambda: perform_live_web_research(clean_q, max_results=4, fetch_pages=True)
+                    )
+                    web_sources = web_res.get("sources") or []
+                    web_context_block = (web_res.get("context_block") or "").strip()
+                    if web_sources:
+                        sources = merge_citation_sources(sources, web_sources)
+                except Exception as w_exc:
+                    logger.warning(f"Stream live web research skipped cleanly: {w_exc}")
+
+            # Event: Sources / Citations (attached + RAG + live web sources)
             if sources:
                 yield {
                     "event": "source",
@@ -686,28 +729,38 @@ async def _stream_chat_events(
                 }
 
             # Event: Agent Step
-            yield {
-                "event": "agent_step",
-                "data": json.dumps({
-                    "agent": "AI Tutor",
-                    "action": (
-                        "Examining attached images/documents alongside syllabus context"
-                        if has_attachments
-                        else "Thinking through syllabus context, retrieved notes, and academic concepts"
-                    )
-                })
-            }
+            if not needs_web:
+                yield {
+                    "event": "agent_step",
+                    "data": json.dumps({
+                        "agent": "AI Tutor",
+                        "action": (
+                            "Examining attached images/documents alongside syllabus context"
+                            if has_attachments
+                            else "Thinking through syllabus context, retrieved notes, and academic concepts"
+                        )
+                    })
+                }
 
             # 4. Prompt Assembly
-            if has_material:
-                sections: List[str] = []
-                if attached_context and attached_context.strip():
-                    sections.append(f"ATTACHED FILES IN THIS MESSAGE:\n{attached_context.strip()}")
-                if relevant_chunks:
-                    sections.append(build_context_block(relevant_chunks))
-                context_block = "\n\n---\n\n".join(sections)
+            sections: List[str] = []
+            if attached_context and attached_context.strip():
+                sections.append(f"ATTACHED FILES IN THIS MESSAGE:\n{attached_context.strip()}")
+            if relevant_chunks:
+                sections.append(build_context_block(relevant_chunks))
+            rag_context_block = "\n\n---\n\n".join(sections)
+
+            if needs_web:
+                system_prompt, user_prompt = _build_web_research_prompt(
+                    clean_q,
+                    web_context_block,
+                    mode_instruction,
+                    rag_context_block=rag_context_block,
+                    syllabus_context=syllabus_context,
+                )
+            elif has_material:
                 system_prompt, user_prompt = _build_grounded_prompt(
-                    clean_q, context_block, mode_instruction, syllabus_context=syllabus_context
+                    clean_q, rag_context_block, mode_instruction, syllabus_context=syllabus_context
                 )
             else:
                 system_prompt, user_prompt = _build_general_prompt(
@@ -734,7 +787,11 @@ async def _stream_chat_events(
         full_answer = ""
         current_model = "local"
         _SENTINEL = object()
-        stream_kwargs: Dict[str, Any] = {"media_parts": media_parts} if media_parts else {}
+        stream_kwargs: Dict[str, Any] = {}
+        if media_parts:
+            stream_kwargs["media_parts"] = media_parts
+        if needs_web:
+            stream_kwargs["enable_web_search"] = True
         stream_iter = mgr.stream_text_with_resilience(
             prompt=user_prompt,
             system_instruction=system_prompt,
@@ -772,6 +829,14 @@ async def _stream_chat_events(
                         "event": "token",
                         "data": json.dumps({"text": token_text})
                     }
+                elif itype == "web_sources":
+                    extra_web = item.get("sources") or []
+                    if extra_web:
+                        sources = merge_citation_sources(sources, extra_web)
+                        yield {
+                            "event": "source",
+                            "data": json.dumps({"sources": sources})
+                        }
                 elif itype == "provider_switch":
                     # Clear partial text so fallback starts clean without splicing
                     full_answer = ""

@@ -51,9 +51,11 @@ export const SettingsView: React.FC = () => {
   const [savingKey, setSavingKey] = useState(false);
   const [geminiApiKeyInput, setGeminiApiKeyInput] = useState('');
   const [geminiModelInput, setGeminiModelInput] = useState('');
+  const [grokApiKeyInput, setGrokApiKeyInput] = useState('');
+  const [grokModelInput, setGrokModelInput] = useState('');
   const [openaiApiKeyInput, setOpenaiApiKeyInput] = useState('');
   const [openaiModelInput, setOpenaiModelInput] = useState('');
-  const [preferredProviderInput, setPreferredProviderInput] = useState('openai');
+  const [preferredProviderInput, setPreferredProviderInput] = useState('gemini');
   const [providerMsg, setProviderMsg] = useState<string | null>(null);
   const [saveSuccessMsg, setSaveSuccessMsg] = useState<string | null>(null);
 
@@ -83,6 +85,7 @@ export const SettingsView: React.FC = () => {
       setTelemetry(tel);
       setAuthUser(me);
       if (tel?.gemini?.model) setGeminiModelInput(tel.gemini.model);
+      if (tel?.grok?.model) setGrokModelInput(tel.grok.model);
       if (tel?.openai?.model) setOpenaiModelInput(tel.openai.model);
       if (tel?.preferred_provider) setPreferredProviderInput(tel.preferred_provider);
     } catch (err) {
@@ -133,21 +136,35 @@ export const SettingsView: React.FC = () => {
       const tel = await api.configureProviders({
         gemini_api_key: geminiApiKeyInput.trim() || undefined,
         gemini_model: geminiModelInput.trim() || undefined,
+        grok_api_key: grokApiKeyInput.trim() || undefined,
+        grok_model: grokModelInput.trim() || undefined,
         openai_api_key: openaiApiKeyInput.trim() || undefined,
         openai_model: openaiModelInput.trim() || undefined,
         preferred_provider: preferredProviderInput || undefined,
       });
       setTelemetry(tel);
       setGeminiApiKeyInput('');
+      setGrokApiKeyInput('');
       setOpenaiApiKeyInput('');
       if (tel.preferred_provider) setPreferredProviderInput(tel.preferred_provider);
       const prefNow = tel.preferred_provider || preferredProviderInput;
-      const openaiOk = tel.openai.connection === 'SUCCESS';
       const geminiOk = tel.gemini.connection === 'SUCCESS';
+      const grokOk = tel.grok?.connection === 'SUCCESS';
+      const openaiOk = tel.openai.connection === 'SUCCESS';
       const activeOk =
-        prefNow === 'openai' ? openaiOk : prefNow === 'gemini' ? geminiOk : openaiOk || geminiOk;
+        prefNow === 'gemini'
+          ? geminiOk
+          : prefNow === 'grok'
+          ? grokOk
+          : prefNow === 'openai'
+          ? openaiOk
+          : geminiOk || grokOk || openaiOk;
       const detail =
-        prefNow === 'openai' ? tel.openai.detail || tel.openai.connection : tel.gemini.detail;
+        prefNow === 'grok'
+          ? tel.grok?.detail || tel.grok?.connection || 'Not configured'
+          : prefNow === 'openai'
+          ? tel.openai.detail || tel.openai.connection
+          : tel.gemini.detail;
       setProviderMsg(
         activeOk
           ? `Provider config verified (${tel.active_provider}).`
@@ -214,10 +231,18 @@ export const SettingsView: React.FC = () => {
   const isAdmin = (authUser?.role || '').trim().toLowerCase() === 'admin';
   const geminiHealthy =
     !!telemetry && telemetry.gemini.configured && telemetry.gemini.connection === 'SUCCESS';
+  const grokHealthy =
+    !!telemetry?.grok && telemetry.grok.configured && telemetry.grok.connection === 'SUCCESS';
   const openaiHealthy =
     !!telemetry && telemetry.openai.configured && telemetry.openai.connection === 'SUCCESS';
-  const anyOnlineHealthy = geminiHealthy || openaiHealthy;
-  const preferredNow = (telemetry?.preferred_provider || 'auto').toLowerCase();
+  const anyOnlineHealthy = geminiHealthy || grokHealthy || openaiHealthy;
+  const preferredNow = (telemetry?.preferred_provider || 'gemini').toLowerCase();
+  const grokTone: 'good' | 'weak' | 'muted' =
+    telemetry?.grok?.connection === 'SUCCESS'
+      ? 'good'
+      : telemetry?.grok?.connection === 'FAILED' || telemetry?.grok?.connection === 'NO CREDITS'
+      ? 'weak'
+      : 'muted';
   const openaiTone: 'good' | 'weak' | 'muted' =
     telemetry?.openai.connection === 'SUCCESS'
       ? 'good'
@@ -389,9 +414,9 @@ export const SettingsView: React.FC = () => {
                     }
                     className={inputClass}
                   >
-                    <option value="auto">Auto (Server Default with Failover)</option>
-                    <option value="openai">OpenAI ({telemetry?.openai.model || 'gpt-4o-mini'})</option>
+                    <option value="auto">Auto (Gemini → Grok Failover)</option>
                     <option value="gemini">Google Gemini ({telemetry?.gemini.model || 'gemini-3.5-flash-lite'})</option>
+                    <option value="grok">xAI Grok ({telemetry?.grok?.model || 'grok-3-mini'})</option>
                   </select>
                 </div>
 
@@ -608,7 +633,7 @@ export const SettingsView: React.FC = () => {
                 </div>
                 <div className="min-w-0">
                   <h2 className="font-heading font-bold text-base text-ink">AI Provider Status</h2>
-                  <p className="text-xs text-ink-muted">Live Gemini &amp; OpenAI diagnostics</p>
+                  <p className="text-xs text-ink-muted">Gemini primary with xAI Grok fallback</p>
                 </div>
               </div>
               {isAdmin && (
@@ -672,52 +697,77 @@ export const SettingsView: React.FC = () => {
                     )}
                   </div>
 
-                  {/* OpenAI Status */}
+                  {/* xAI Grok Status (Fallback) */}
                   <div className="p-4 rounded-2xl glass-surface border space-y-2 min-w-0">
                     <div className="flex items-start justify-between gap-2">
                       <div className="min-w-0">
                         <span className="font-heading font-semibold text-sm text-ink flex items-center gap-2">
-                          <span>OpenAI</span>
-                          {preferredNow === 'openai' && (
+                          <span>xAI Grok</span>
+                          {preferredNow === 'grok' ? (
                             <span className="text-[9px] font-mono uppercase px-1.5 py-0.5 rounded bg-focus/10 text-focus border border-focus/20">
                               Primary
+                            </span>
+                          ) : (
+                            <span className="text-[9px] font-mono uppercase px-1.5 py-0.5 rounded bg-surface-muted text-ink-muted border border-border">
+                              Fallback
                             </span>
                           )}
                         </span>
                         <span className="text-[11px] text-ink-muted font-mono break-all">
-                          {telemetry.openai.model}
+                          {telemetry.grok?.model || 'grok-3-mini'}
                         </span>
                       </div>
                       <StatusPill
-                        tone={openaiTone}
-                        dot={openaiTone !== 'muted'}
-                        pulse={openaiHealthy}
+                        tone={grokTone}
+                        dot={grokTone !== 'muted'}
+                        pulse={grokHealthy}
                         className="font-mono uppercase text-[10px] py-0.5 px-2.5 flex-shrink-0"
                       >
-                        {telemetry.openai.connection ||
-                          (telemetry.openai.configured ? 'CONFIGURED' : 'NOT CONFIGURED')}
+                        {telemetry.grok?.connection || 'NOT CONFIGURED'}
                       </StatusPill>
                     </div>
-                    {(telemetry.openai.connection === 'FAILED' ||
-                      telemetry.openai.connection === 'NO CREDITS') &&
-                      telemetry.openai.detail && (
-                      <div className="flex items-start justify-between gap-3 pt-1">
-                        <p className="text-[11px] text-weak line-clamp-2 flex-1 break-words">
-                          {telemetry.openai.detail}
-                        </p>
-                        {isAdmin && (
-                          <button
-                            type="button"
-                            onClick={handleClearOpenaiKey}
-                            disabled={savingKey}
-                            className="text-[11px] font-semibold text-ink underline hover:text-weak flex-shrink-0 disabled:opacity-50 focus:outline-none focus:ring-2 focus:ring-weak/30 rounded"
-                          >
-                            Clear Key
-                          </button>
-                        )}
-                      </div>
+                    {telemetry.grok?.detail && telemetry.grok.connection !== 'SUCCESS' && (
+                      <p className="text-[11px] text-ink-muted break-words leading-relaxed">
+                        {telemetry.grok.detail}
+                      </p>
                     )}
                   </div>
+
+                  {/* OpenAI Legacy Status (shown compactly only if configured) */}
+                  {telemetry.openai.configured && (
+                    <div className="md:col-span-2 p-3.5 rounded-2xl glass-surface border space-y-1.5 min-w-0 opacity-85">
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-xs font-semibold text-ink">
+                          OpenAI (Legacy Optional · <span className="font-mono font-normal text-ink-muted">{telemetry.openai.model}</span>)
+                        </span>
+                        <div className="flex items-center gap-2">
+                          <StatusPill
+                            tone={openaiTone}
+                            dot={openaiTone !== 'muted'}
+                            pulse={openaiHealthy}
+                            className="font-mono uppercase text-[10px] py-0.5 px-2"
+                          >
+                            {telemetry.openai.connection}
+                          </StatusPill>
+                          {isAdmin && (
+                            <button
+                              type="button"
+                              onClick={handleClearOpenaiKey}
+                              disabled={savingKey}
+                              className="text-[11px] font-semibold text-ink underline hover:text-weak flex-shrink-0 disabled:opacity-50"
+                            >
+                              Remove Key
+                            </button>
+                          )}
+                        </div>
+                      </div>
+                      {telemetry.openai.connection !== 'SUCCESS' && telemetry.openai.detail && (
+                        <p className="text-[11px] text-weak line-clamp-2 break-words">
+                          {telemetry.openai.detail}
+                        </p>
+                      )}
+                    </div>
+                  )}
                 </div>
 
                 <div className="glass-surface border rounded-xl px-4 py-2.5 text-[11px] text-ink-muted flex flex-wrap items-center justify-center gap-2 font-mono">
@@ -748,20 +798,20 @@ export const SettingsView: React.FC = () => {
                           onChange={(e) => setPreferredProviderInput(e.target.value)}
                           className={inputClass}
                         >
-                          <option value="openai">OpenAI Primary (Gemini fallback)</option>
-                          <option value="gemini">Gemini Primary (OpenAI fallback)</option>
-                          <option value="auto">Auto (Gemini → OpenAI)</option>
+                          <option value="gemini">Gemini Primary (Grok fallback)</option>
+                          <option value="grok">Grok Primary (Gemini fallback)</option>
+                          <option value="auto">Auto (Gemini → Grok)</option>
                         </select>
                       </div>
                       <div>
                         <label className="block text-[10px] font-mono uppercase tracking-wider text-ink-muted mb-1">
-                          OpenAI Model
+                          Grok Model (Fallback)
                         </label>
                         <input
                           type="text"
-                          value={openaiModelInput}
-                          onChange={(e) => setOpenaiModelInput(e.target.value)}
-                          placeholder="gpt-4o-mini"
+                          value={grokModelInput}
+                          onChange={(e) => setGrokModelInput(e.target.value)}
+                          placeholder="grok-3-mini"
                           className={`${inputClass} font-mono`}
                         />
                       </div>
@@ -769,16 +819,16 @@ export const SettingsView: React.FC = () => {
                     <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
                       <input
                         type="password"
-                        value={openaiApiKeyInput}
-                        onChange={(e) => setOpenaiApiKeyInput(e.target.value)}
-                        placeholder="Paste OPENAI_API_KEY (sk-...)"
+                        value={geminiApiKeyInput}
+                        onChange={(e) => setGeminiApiKeyInput(e.target.value)}
+                        placeholder="Paste GEMINI_API_KEY (primary)"
                         className={inputClass}
                       />
                       <input
                         type="password"
-                        value={geminiApiKeyInput}
-                        onChange={(e) => setGeminiApiKeyInput(e.target.value)}
-                        placeholder="Paste GEMINI_API_KEY (fallback / optional)"
+                        value={grokApiKeyInput}
+                        onChange={(e) => setGrokApiKeyInput(e.target.value)}
+                        placeholder="Paste XAI_API_KEY / GROK_API_KEY (xai-...)"
                         className={inputClass}
                       />
                     </div>

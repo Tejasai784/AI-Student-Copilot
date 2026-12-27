@@ -9,6 +9,7 @@ import {
   Trash2,
   Edit2,
   FileText,
+  Globe,
   Sparkles,
   ChevronDown,
   ChevronUp,
@@ -69,6 +70,14 @@ function isImageFile(file: File): boolean {
   return false;
 }
 
+function isSafeHttpUrl(url?: string): boolean {
+  return Boolean(url && /^https?:\/\//i.test(url.trim()));
+}
+
+function getSourceDisplayTitle(c: CitationItem): string {
+  return c.title || c.document_name || (c as any).filename || c.domain || 'Study Source';
+}
+
 interface ChatViewProps {
   initialTopic?: string;
   onInitialTopicConsumed?: () => void;
@@ -126,6 +135,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
   const [isStreaming, setIsStreaming] = useState(false);
   const [streamStage, setStreamStage] = useState<string>('');
   const [streamTokens, setStreamTokens] = useState<string>('');
+  const [streamSources, setStreamSources] = useState<CitationItem[]>([]);
   const [streamProviderNotice, setStreamProviderNotice] = useState<string | null>(null);
   const [chatError, setChatError] = useState<string | null>(null);
   const [expandedTraceId, setExpandedTraceId] = useState<number | null>(null);
@@ -207,6 +217,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
       const history = await api.getMessages(id);
       setMessages(history.map(hydrateAgentFields));
       setStreamTokens('');
+      setStreamSources([]);
       setStreamProviderNotice(null);
       setLiveAgentEvents([]);
     } catch {
@@ -452,6 +463,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
     }
     setIsStreaming(true);
     setStreamTokens('');
+    setStreamSources([]);
     setStreamStage(
       sentAttachments.length > 0 ? 'Reading attached files...' : 'Initializing tutor...'
     );
@@ -512,6 +524,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
           },
           onSources: (sources) => {
             accumulatedSources = sources;
+            setStreamSources(sources);
           },
           onToken: (text) => {
             accumulatedTokens += text;
@@ -555,6 +568,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
             };
             setMessages((prev) => [...prev, assistantMsg]);
             setStreamTokens('');
+            setStreamSources([]);
             setLiveAgentEvents([]);
             if (autoSpeakRef.current && accumulatedTokens.trim()) {
               voice.pushStreamSpeech(accumulatedTokens, true);
@@ -612,6 +626,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
     } finally {
       setIsStreaming(false);
       setStreamStage('');
+      setStreamSources([]);
       abortControllerRef.current = null;
     }
   };
@@ -1312,6 +1327,35 @@ export const ChatView: React.FC<ChatViewProps> = ({
 
                       {/* Main Markdown Content (GFM tables, KaTeX math, syntax-highlighted code, safe) */}
                       <MarkdownContent content={m.content} />
+
+                      {/* Clickable Web Citation Chips (shown when web research sources are attached) */}
+                      {(() => {
+                        const webRefs = (m.citations || []).filter((c) => isSafeHttpUrl(c.url));
+                        if (webRefs.length === 0) return null;
+                        return (
+                          <div className="flex flex-wrap items-center gap-1.5 pt-1">
+                            <span className="text-[11px] font-mono uppercase tracking-wider text-ink-muted mr-1 flex items-center gap-1">
+                              <Globe size={11} className="text-focus" />
+                              Web Sources:
+                            </span>
+                            {webRefs.map((c, cIdx) => (
+                              <a
+                                key={`${c.url}-${cIdx}`}
+                                href={c.url!.trim()}
+                                target="_blank"
+                                rel="noopener noreferrer"
+                                className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full border border-focus/25 bg-focus/8 hover:bg-focus/15 text-[11px] font-medium text-focus transition-colors max-w-[260px]"
+                                title={getSourceDisplayTitle(c)}
+                              >
+                                <span className="truncate">
+                                  {c.domain || getSourceDisplayTitle(c)}
+                                </span>
+                                <ExternalLink size={10} className="flex-shrink-0" />
+                              </a>
+                            ))}
+                          </div>
+                        );
+                      })()}
                     </div>
                   )}
                 </motion.div>
@@ -1321,11 +1365,19 @@ export const ChatView: React.FC<ChatViewProps> = ({
             {/* Live Streaming Response Block */}
             {isStreaming && (
               <div className="w-full space-y-3 pt-2">
-                <div className="flex items-center gap-2 text-xs text-ink-muted font-medium pb-1 border-b border-border/40">
-                  <span className="h-2 w-2 rounded-full bg-focus animate-pulse" />
-                  <span className="font-heading font-semibold text-focus">AI Tutor Streaming</span>
-                  {streamStage && (
-                    <span className="text-[11px] text-ink-muted italic">· {streamStage}</span>
+                <div className="flex items-center justify-between gap-2 text-xs text-ink-muted font-medium pb-1 border-b border-border/40">
+                  <div className="flex items-center gap-2">
+                    <span className="h-2 w-2 rounded-full bg-focus animate-pulse" />
+                    <span className="font-heading font-semibold text-focus">AI Tutor Streaming</span>
+                    {streamStage && (
+                      <span className="text-[11px] text-ink-muted italic">· {streamStage}</span>
+                    )}
+                  </div>
+                  {streamSources.length > 0 && (
+                    <span className="text-[11px] font-mono text-focus flex items-center gap-1">
+                      <Globe size={11} />
+                      <span>{streamSources.length} sources retrieved</span>
+                    </span>
                   )}
                 </div>
 
@@ -1388,19 +1440,57 @@ export const ChatView: React.FC<ChatViewProps> = ({
           </div>
 
           <div className="flex-1 overflow-y-auto py-4 space-y-4">
-            {selectedCitations.map((c, i) => (
-              <div key={i} className="p-3.5 rounded-xl bg-canvas border border-border space-y-2">
-                <div className="flex items-center justify-between text-xs">
-                  <span className="font-semibold text-ink truncate max-w-[180px]">
-                    {c.document_name || (c as any).filename || 'Study Material'}
-                  </span>
-                  <span className="font-mono text-focus font-bold">Page {c.page_number}</span>
+            {selectedCitations.map((c, i) => {
+              const hasUrl = isSafeHttpUrl(c.url);
+              const label = getSourceDisplayTitle(c);
+              return (
+                <div key={i} className="p-3.5 rounded-xl bg-canvas border border-border space-y-2">
+                  <div className="flex items-start justify-between gap-2 text-xs">
+                    {hasUrl ? (
+                      <a
+                        href={c.url!.trim()}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="font-semibold text-focus hover:underline flex items-center gap-1.5 min-w-0"
+                      >
+                        <Globe size={13} className="flex-shrink-0" />
+                        <span className="line-clamp-2">{label}</span>
+                      </a>
+                    ) : (
+                      <span className="font-semibold text-ink truncate max-w-[180px]">
+                        {label}
+                      </span>
+                    )}
+                    {hasUrl ? (
+                      <span className="px-1.5 py-0.5 rounded bg-focus/10 text-focus border border-focus/20 font-mono text-[10px] uppercase flex-shrink-0">
+                        Web
+                      </span>
+                    ) : (
+                      <span className="font-mono text-focus font-bold flex-shrink-0">
+                        Page {c.page_number ?? 1}
+                      </span>
+                    )}
+                  </div>
+                  {hasUrl && c.domain && (
+                    <p className="text-[11px] font-mono text-ink-muted truncate">{c.domain}</p>
+                  )}
+                  <blockquote className="text-xs text-ink-muted italic border-l-2 border-focus/40 pl-2 leading-relaxed">
+                    "{c.excerpt}"
+                  </blockquote>
+                  {hasUrl && (
+                    <a
+                      href={c.url!.trim()}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="inline-flex items-center gap-1 text-[11px] font-semibold text-focus hover:underline"
+                    >
+                      <span>Open Source</span>
+                      <ExternalLink size={11} />
+                    </a>
+                  )}
                 </div>
-                <blockquote className="text-xs text-ink-muted italic border-l-2 border-focus/40 pl-2 leading-relaxed">
-                  "{c.excerpt}"
-                </blockquote>
-              </div>
-            ))}
+              );
+            })}
           </div>
         </div>
       )}
