@@ -743,6 +743,11 @@ def _execute_via_wandbox(language: str, code: str, stdin: str, timeout_s: float 
         try:
             resp = httpx.post(
                 "https://wandbox.org/api/compile.json",
+                headers={
+                    "Content-Type": "application/json",
+                    "Accept": "application/json",
+                    "User-Agent": "Mozilla/5.0 (compatible; AIStudentCopilot/2.0)",
+                },
                 json={"compiler": compiler, "code": prepared_code, "stdin": stdin or ""},
                 timeout=timeout_s,
             )

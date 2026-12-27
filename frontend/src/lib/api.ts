@@ -45,6 +45,161 @@ import {
   CalendarSummaryData,
 } from '../types';
 
+const BROWSER_WANDBOX_COMPILERS: Record<string, string[]> = {
+  python: ['cpython-3.13.18', 'cpython-3.14.10'],
+  c: ['gcc-13.2.0-c', 'gcc-head-c'],
+  cpp: ['gcc-13.2.0', 'gcc-head'],
+  java: ['openjdk-jdk-21+35', 'openjdk-jdk-22+36'],
+  javascript: ['nodejs-20.17.0', 'nodejs-18.20.4'],
+  rust: ['rust-1.99.1', 'rust-1.98.1'],
+  go: ['go-1.26.11', 'go-1.25.14'],
+  php: ['php-8.3.12', 'php-8.2.24'],
+};
+
+function normalizeTestOutput(text: string): string {
+  const lines = (text || '').replace(/\r\n/g, '\n').split('\n').map((ln) => ln.replace(/\s+$/, ''));
+  while (lines.length > 0 && lines[lines.length - 1] === '') lines.pop();
+  return lines.join('\n');
+}
+
+async function executeViaBrowserWandbox(
+  language: string,
+  code: string,
+  stdin: string
+): Promise<CodeExecuteResponse | null> {
+  const lang = (language || '').trim().toLowerCase();
+  const compilers = BROWSER_WANDBOX_COMPILERS[lang];
+  if (!compilers || compilers.length === 0) return null;
+
+  const preparedCode =
+    lang === 'java'
+      ? code.replace(/\bpublic\s+(class\s+[A-Za-z_][A-Za-z0-9_]*)/, '$1')
+      : code;
+
+  const t0 = performance.now();
+  for (const compiler of compilers) {
+    try {
+      const resp = await fetch('https://wandbox.org/api/compile.json', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ compiler, code: preparedCode, stdin: stdin || '' }),
+      });
+      if (!resp.ok) continue;
+      const data = await resp.json();
+      const elapsed = Math.round((performance.now() - t0) * 10) / 10;
+      const rawStatus = String(data.status ?? '');
+      const exitCode = /^-?\d+$/.test(rawStatus) ? parseInt(rawStatus, 10) : 1;
+      const signal = String(data.signal ?? '').trim();
+      const compileOut = [data.compiler_error || '', data.compiler_output || ''].filter(Boolean).join('\n').trim();
+      const stdout = String(data.program_output ?? '');
+      let stderr = String(data.program_error ?? '');
+
+      let status = 'Accepted';
+      if (compileOut && exitCode !== 0 && !stdout && !stderr) {
+        status = 'Compilation Error';
+      } else if (signal && signal.toUpperCase().includes('KILL')) {
+        status = 'Time Limit Exceeded';
+      } else if (exitCode !== 0 || signal) {
+        status = 'Runtime Error';
+        if (signal && !stderr) stderr = `Terminated by signal: ${signal}`;
+      }
+
+      return {
+        ok: status === 'Accepted',
+        language: lang,
+        engine_used: `Wandbox Direct (${compiler})`,
+        status,
+        stdout,
+        stderr,
+        compile_output: status === 'Compilation Error' ? compileOut : '',
+        exit_code: exitCode,
+        time_ms: elapsed,
+        memory_kb: null,
+        is_preview: false,
+      };
+    } catch {
+      continue;
+    }
+  }
+  return null;
+}
+
+async function runPythonInteractiveViaBrowserWandbox(
+  code: string,
+  inputs: string[]
+): Promise<CodeInteractiveStepResponse | null> {
+  const sentinelStart = '<<ASIP_STDIN_PROMPT:';
+  const sentinelEnd = ':END>>';
+  const harness = [
+    'import builtins as _asip_builtins, json as _asip_json, sys as _asip_sys',
+    `_asip_inputs = ${JSON.stringify(inputs)}`,
+    '_asip_idx = 0',
+    'class _AsipNeedInput(BaseException):',
+    '    pass',
+    'def _asip_input(prompt=""):',
+    '    global _asip_idx',
+    '    p = "" if prompt is None else str(prompt)',
+    '    if _asip_idx < len(_asip_inputs):',
+    '        val = _asip_inputs[_asip_idx]',
+    '        _asip_idx += 1',
+    '        _asip_sys.stdout.write("<<ASIP_REPLAY:" + _asip_json.dumps(p) + ":END>>")',
+    '        _asip_sys.stdout.flush()',
+    '        return val',
+    `    _asip_sys.stdout.write(${JSON.stringify(sentinelStart)} + _asip_json.dumps(p) + ${JSON.stringify(sentinelEnd)})`,
+    '    _asip_sys.stdout.flush()',
+    '    raise _AsipNeedInput()',
+    '_asip_builtins.input = _asip_input',
+    'try:',
+    `    exec(compile(${JSON.stringify(code)}, "main.py", "exec"), {"__name__": "__main__"})`,
+    'except _AsipNeedInput:',
+    '    pass',
+  ].join('\n');
+
+  const res = await executeViaBrowserWandbox('python', harness, '');
+  if (!res) return null;
+
+  const cleaned = (res.stdout || '').replace(/<<ASIP_REPLAY:[\s\S]*?:END>>/g, '');
+  const sIdx = cleaned.indexOf(sentinelStart);
+  if (sIdx !== -1) {
+    const eIdx = cleaned.indexOf(sentinelEnd, sIdx + sentinelStart.length);
+    if (eIdx !== -1) {
+      let prompt = '';
+      try {
+        prompt = String(JSON.parse(cleaned.slice(sIdx + sentinelStart.length, eIdx)));
+      } catch {
+        prompt = '';
+      }
+      return {
+        ok: true,
+        language: 'python',
+        engine_used: res.engine_used,
+        status: 'Waiting for Input',
+        waiting_for_input: true,
+        prompt,
+        stdout: cleaned.slice(0, sIdx),
+        stderr: res.stderr,
+        compile_output: res.compile_output,
+        exit_code: 0,
+        time_ms: res.time_ms,
+      };
+    }
+  }
+
+  return {
+    ok: res.ok,
+    language: 'python',
+    engine_used: res.engine_used,
+    status: res.status,
+    waiting_for_input: false,
+    prompt: '',
+    stdout: cleaned,
+    stderr: res.stderr,
+    compile_output: res.compile_output,
+    exit_code: res.exit_code,
+    time_ms: res.time_ms,
+  };
+}
+
 export function getApiBase(): string {
   if (typeof window !== 'undefined') {
     const host = window.location.hostname;
@@ -798,7 +953,12 @@ export const api = {
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(payload),
     });
-    return handleResponse<CodeExecuteResponse>(res);
+    const data = await handleResponse<CodeExecuteResponse>(res);
+    if (data.engine_used === 'unavailable' && payload.language in BROWSER_WANDBOX_COMPILERS) {
+      const direct = await executeViaBrowserWandbox(payload.language, payload.code, payload.stdin);
+      if (direct) return direct;
+    }
+    return data;
   },
 
   async analyzeCodeStdin(payload: {
@@ -823,7 +983,12 @@ export const api = {
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(payload),
     });
-    return handleResponse<CodeInteractiveStepResponse>(res);
+    const data = await handleResponse<CodeInteractiveStepResponse>(res);
+    if (data.engine_used === 'unavailable' && payload.language === 'python') {
+      const direct = await runPythonInteractiveViaBrowserWandbox(payload.code, payload.inputs);
+      if (direct) return direct;
+    }
+    return data;
   },
 
   getCodeInteractiveWsUrl(): string {
@@ -849,7 +1014,59 @@ export const api = {
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(payload),
     });
-    return handleResponse<CodeTestRunResponse>(res);
+    const data = await handleResponse<CodeTestRunResponse>(res);
+    if (
+      data.engine_used === 'unavailable' &&
+      payload.language in BROWSER_WANDBOX_COMPILERS &&
+      payload.test_cases.length > 0
+    ) {
+      const results = [];
+      let passedCount = 0;
+      let compileError = '';
+      let engineUsed = 'Wandbox Direct';
+      for (const tc of payload.test_cases.slice(0, 10)) {
+        const r = await executeViaBrowserWandbox(payload.language, payload.code, tc.input || '');
+        if (!r) return data;
+        engineUsed = r.engine_used;
+        if (r.status === 'Compilation Error' && r.compile_output) {
+          compileError = r.compile_output;
+          results.push({
+            id: tc.id,
+            name: tc.name,
+            input: tc.input,
+            expected_output: tc.expected_output,
+            actual_output: '',
+            stderr: r.compile_output,
+            passed: false,
+            status: 'Compilation Error',
+            time_ms: r.time_ms,
+          });
+          break;
+        }
+        const passed = r.ok && normalizeTestOutput(r.stdout) === normalizeTestOutput(tc.expected_output);
+        if (passed) passedCount += 1;
+        results.push({
+          id: tc.id,
+          name: tc.name,
+          input: tc.input,
+          expected_output: tc.expected_output,
+          actual_output: r.stdout,
+          stderr: r.stderr || r.compile_output,
+          passed,
+          status: passed ? 'Passed' : r.ok ? 'Wrong Answer' : r.status,
+          time_ms: r.time_ms,
+        });
+      }
+      return {
+        language: payload.language,
+        engine_used: engineUsed,
+        passed_count: passedCount,
+        total_count: results.length,
+        compile_error: compileError,
+        results,
+      };
+    }
+    return data;
   },
 
   async getCodePrograms(language?: string): Promise<CodeProgramItem[]> {
