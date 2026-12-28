@@ -29,6 +29,7 @@ import {
   LogOut,
   X,
   Code2,
+  Calculator,
 } from 'lucide-react';
 import { useTheme } from '../../context/ThemeContext';
 import { api } from '../../lib/api';
@@ -46,6 +47,7 @@ export type NavTab =
   | 'quizzes'
   | 'mock_exams'
   | 'code_ide'
+  | 'calculator'
   | 'planner'
   | 'calendar'
   | 'goals'
@@ -65,6 +67,7 @@ const TAB_TITLES: Record<NavTab, string> = {
   quizzes: 'Practice Quizzes',
   mock_exams: 'Mock Exams',
   code_ide: 'Code IDE',
+  calculator: 'Scientific Calculator',
   planner: 'Study Planner',
   calendar: 'Academic Calendar',
   goals: 'Goals & Tasks',
@@ -164,6 +167,7 @@ export const AppShell: React.FC<AppShellProps> = ({
         { id: 'quizzes', label: 'Practice Quizzes', icon: HelpCircle },
         { id: 'mock_exams', label: 'Mock Exams', icon: Award },
         { id: 'code_ide', label: 'Code IDE', icon: Code2 },
+        { id: 'calculator', label: 'Scientific Calculator', icon: Calculator },
       ],
     },
     {

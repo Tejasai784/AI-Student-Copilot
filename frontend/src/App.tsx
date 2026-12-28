@@ -14,6 +14,7 @@ import { SyllabusView } from './components/syllabus/SyllabusView';
 import { QuizzesView } from './components/quizzes/QuizzesView';
 import { MockExamsView } from './components/mock_exams/MockExamsView';
 import { CodeIdeView } from './components/code/CodeIdeView';
+import { ScientificCalculatorView } from './components/calculator/ScientificCalculatorView';
 import { PlannerView } from './components/planner/PlannerView';
 import { CalendarView } from './components/calendar/CalendarView';
 import { GoalsView } from './components/goals/GoalsView';
@@ -86,6 +87,16 @@ export const AppContent: React.FC<{ session: AuthSessionData }> = ({ session }) 
           {currentTab === 'mock_exams' && <MockExamsView />}
 
           {currentTab === 'code_ide' && <CodeIdeView />}
+
+          {currentTab === 'calculator' && (
+            <ScientificCalculatorView
+              storageScope={String(session.user.id)}
+              onAskTutor={(prompt) => {
+                setPendingTutorTopic(prompt);
+                setCurrentTab('chat');
+              }}
+            />
+          )}
 
           {currentTab === 'planner' && <PlannerView />}
 
