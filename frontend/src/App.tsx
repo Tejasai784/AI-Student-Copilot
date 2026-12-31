@@ -14,6 +14,7 @@ import { SyllabusView } from './components/syllabus/SyllabusView';
 import { QuizzesView } from './components/quizzes/QuizzesView';
 import { MockExamsView } from './components/mock_exams/MockExamsView';
 import { CodeIdeView } from './components/code/CodeIdeView';
+import { CodeBattleView } from './components/code_battle/CodeBattleView';
 import { ScientificCalculatorView } from './components/calculator/ScientificCalculatorView';
 import { PlannerView } from './components/planner/PlannerView';
 import { CalendarView } from './components/calendar/CalendarView';
@@ -34,7 +35,7 @@ export const AppContent: React.FC<{ session: AuthSessionData }> = ({ session }) 
   const [pendingQuizTopic, setPendingQuizTopic] = useState<string | undefined>(undefined);
   const [pendingTutorTopic, setPendingTutorTopic] = useState<string | undefined>(undefined);
 
-  const isFullHeightTab = currentTab === 'chat' || currentTab === 'code_ide';
+  const isFullHeightTab = currentTab === 'chat' || currentTab === 'code_ide' || currentTab === 'code_battle';
 
   return (
     <AppShell currentTab={currentTab} onSelectTab={setCurrentTab} initialSession={session}>
@@ -87,6 +88,16 @@ export const AppContent: React.FC<{ session: AuthSessionData }> = ({ session }) 
           {currentTab === 'mock_exams' && <MockExamsView />}
 
           {currentTab === 'code_ide' && <CodeIdeView />}
+
+          {currentTab === 'code_battle' && (
+            <CodeBattleView
+              username={session.user.username}
+              onAskTutor={(prompt) => {
+                setPendingTutorTopic(prompt);
+                setCurrentTab('chat');
+              }}
+            />
+          )}
 
           {currentTab === 'calculator' && (
             <ScientificCalculatorView

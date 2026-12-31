@@ -708,3 +708,186 @@ export interface CalendarSummaryData {
   semesters: string[];
   sections: string[];
 }
+
+export type CodeBattleDifficulty = 'low' | 'medium' | 'high';
+
+export interface CodeBattleChecklistItem {
+  difficulty: CodeBattleDifficulty;
+  topic: string;
+  title: string;
+  problem_code: string;
+  runnable: boolean;
+  solved: boolean;
+}
+
+export interface CodeBattleCatalog {
+  total_problems: number;
+  by_difficulty: Record<CodeBattleDifficulty, number>;
+  by_source: Record<string, number>;
+  difficulty_meta: Record<
+    CodeBattleDifficulty,
+    { label: string; points: number; minutes_per_problem: number; description: string }
+  >;
+  languages: Array<{
+    id: string;
+    label: string;
+    version_label: string;
+    monaco_language: string;
+    extension: string;
+  }>;
+  checklist_total: number;
+  checklist_items: CodeBattleChecklistItem[];
+  user_stats: {
+    battles_completed: number;
+    problems_solved: number;
+    best_score: number;
+    avg_accuracy: number;
+  };
+}
+
+export interface CodeBattleSampleCase {
+  input: string;
+  expected_output: string;
+  explanation?: string;
+}
+
+export interface CodeBattleProblem {
+  id: number;
+  code: string;
+  title: string;
+  difficulty: CodeBattleDifficulty;
+  topic: string;
+  source: string;
+  source_label: string;
+  source_url?: string | null;
+  points: number;
+  time_limit_ms: number;
+  memory_limit_mb: number;
+  recommended_minutes: number;
+  statement: string;
+  input_format: string;
+  output_format: string;
+  constraints: string;
+  sample_cases: CodeBattleSampleCase[];
+  hidden_case_count: number;
+  total_case_count: number;
+  starter_templates: Record<string, string>;
+  complexity_hint?: string | null;
+  editorial_hint?: string | null;
+}
+
+export interface CodeBattleTestResult {
+  index: number;
+  name: string;
+  is_sample: boolean;
+  passed: boolean;
+  status: string;
+  time_ms: number;
+  input?: string;
+  expected_output?: string;
+  actual_output?: string;
+  expected_preview?: string;
+  actual_preview?: string;
+  stderr?: string;
+  diagnosis?: string;
+}
+
+export interface CodeBattleSampleRunResponse {
+  problem_id: number;
+  language: string;
+  engine_used: string;
+  passed_count: number;
+  total_count: number;
+  compile_error: string;
+  results: CodeBattleTestResult[];
+}
+
+export interface CodeBattleSubmission {
+  id: number;
+  problem_id: number;
+  language: string;
+  code: string;
+  verdict: string;
+  passed_cases: number;
+  total_cases: number;
+  score: number;
+  max_score: number;
+  time_ms: number;
+  compile_output: string;
+  stderr: string;
+  error_analysis: string;
+  test_results: CodeBattleTestResult[];
+  submitted_at?: string | null;
+}
+
+export interface CodeBattleAttemptSummary {
+  id: number;
+  title: string;
+  difficulty: CodeBattleDifficulty;
+  num_problems: number;
+  language: string;
+  generation_mode: string;
+  anti_copy_enabled: boolean;
+  status: 'IN_PROGRESS' | 'SUBMITTED' | 'EXPIRED';
+  total_score: number;
+  max_score: number;
+  accuracy: number;
+  solved_count: number;
+  duration_seconds: number;
+  time_limit_seconds: number;
+  integrity_status: 'CLEAN' | 'WARNING' | 'FLAGGED';
+  tab_switch_count: number;
+  copy_block_count: number;
+  paste_block_count: number;
+  started_at?: string | null;
+  submitted_at?: string | null;
+}
+
+export interface CodeBattleAttemptDetail {
+  id: number;
+  title: string;
+  difficulty: CodeBattleDifficulty;
+  num_problems: number;
+  language: string;
+  include_online: boolean;
+  generation_mode: string;
+  anti_copy_enabled: boolean;
+  time_limit_seconds: number;
+  remaining_seconds: number;
+  started_at?: string | null;
+  deadline_at?: string | null;
+  submitted_at?: string | null;
+  duration_seconds: number;
+  status: 'IN_PROGRESS' | 'SUBMITTED' | 'EXPIRED';
+  total_score: number;
+  max_score: number;
+  accuracy: number;
+  solved_count: number;
+  integrity_status: 'CLEAN' | 'WARNING' | 'FLAGGED';
+  integrity_counts: {
+    tab_switches: number;
+    window_blurs: number;
+    copy_blocks: number;
+    paste_blocks: number;
+    large_paste_bursts: number;
+    fullscreen_exits: number;
+  };
+  integrity_events: Array<{
+    id: number;
+    event_type: string;
+    detail?: string | null;
+    created_at?: string | null;
+  }>;
+  drafts: Record<string, { language: string; code: string }>;
+  problems: CodeBattleProblem[];
+  submissions: CodeBattleSubmission[];
+}
+
+export interface CodeBattleLeaderboardRow {
+  rank: number;
+  username: string;
+  battles: number;
+  total_points: number;
+  avg_accuracy: number;
+  total_solved: number;
+}

@@ -38,6 +38,7 @@ from database.crud import (
     get_student_profile,
     get_subjects,
     get_documents,
+    get_memories,
 )
 from services.tutor_service import (
     ask_tutor,
@@ -51,6 +52,8 @@ from services.tutor_service import (
     _build_sources,
     clean_tutor_answer_text,
     is_conversational_message,
+    is_followup_message,
+    build_retrieval_query,
     filter_relevant_chunks,
     should_use_web_research,
     merge_citation_sources,
@@ -216,19 +219,72 @@ def _load_syllabus_context(
         return ""
 
 
-def _format_recent_history(db: Session, conversation_id: int, limit: int = 6) -> str:
-    """Formats recent prior messages in a conversation for multi-turn continuity."""
+def _load_recent_turns(
+    db: Session,
+    conversation_id: int,
+    limit: int = 10,
+    max_chars_per_msg: int = 3500,
+    total_char_budget: int = 12000,
+) -> tuple[List[Dict[str, str]], str]:
+    """Loads structured recent turns (preserving full code blocks) plus plain-text fallback."""
     try:
         msgs = get_messages(db, conversation_id)
         if len(msgs) <= 1:
-            return ""
+            return [], ""
         prior = msgs[:-1][-limit:]
         if not prior:
+            return [], ""
+
+        # Collect from newest backwards within total_char_budget so recent code stays intact
+        kept_rev: List[Dict[str, str]] = []
+        used_chars = 0
+        for m in reversed(prior):
+            role = "assistant" if str(m.role or "").lower() in ("assistant", "model") else "user"
+            content = (m.content or "").strip()
+            if not content:
+                continue
+            if len(content) > max_chars_per_msg:
+                content = content[:max_chars_per_msg].rstrip() + "\n... [truncated]"
+            if kept_rev and used_chars + len(content) > total_char_budget:
+                break
+            kept_rev.append({"role": role, "content": content})
+            used_chars += len(content)
+
+        raw_turns = list(reversed(kept_rev))
+        # Ensure first turn is always 'user' (required by Gemini Content role rules)
+        while raw_turns and raw_turns[0]["role"] != "user":
+            raw_turns.pop(0)
+
+        # Merge consecutive same-role entries so roles alternate cleanly
+        normalized: List[Dict[str, str]] = []
+        for t in raw_turns:
+            if normalized and normalized[-1]["role"] == t["role"]:
+                normalized[-1]["content"] = f"{normalized[-1]['content']}\n\n{t['content']}"
+            else:
+                normalized.append({"role": t["role"], "content": t["content"]})
+
+        history_lines = [
+            f"{'Student' if t['role'] == 'user' else 'AI Tutor'}: {t['content']}"
+            for t in normalized
+        ]
+        return normalized, "\n".join(history_lines)
+    except Exception:
+        return [], ""
+
+
+def _format_recent_history(db: Session, conversation_id: int, limit: int = 10) -> str:
+    """Backward-compatible text history formatter with generous code-preserving limits."""
+    _, history_text = _load_recent_turns(db, conversation_id, limit=limit)
+    return history_text
+
+
+def _load_student_memory_context(db: Session, user_id: Optional[int], limit: int = 10) -> str:
+    """Loads concise non-sensitive saved student preferences/memories for the AI Tutor."""
+    try:
+        mems = get_memories(db, exclude_sensitive=True, user_id=user_id)
+        if not mems:
             return ""
-        lines = []
-        for m in prior:
-            speaker = "Student" if m.role == "user" else "AI Tutor"
-            lines.append(f"{speaker}: {m.content[:400]}")
+        lines = [f"- {m.key}: {m.value[:220]}" for m in mems[:limit] if m.key and m.value]
         return "\n".join(lines)
     except Exception:
         return ""
@@ -299,9 +355,10 @@ def ask_ai_tutor(
         content=question_text,
         tool_calls_json=tool_meta_json,
     )
-    history_text = _format_recent_history(db, conv.id)
+    conversation_turns, history_text = _load_recent_turns(db, conv.id)
     db_docs = _load_doc_map(db, user_id=user_id)
     syllabus_context = _load_syllabus_context(db, user_id, req.subject_id)
+    student_memory = _load_student_memory_context(db, user_id)
     preferred_prov = get_user_preferred_provider(db, user_id, req.preferred_provider)
     from rag.vector_store import get_vector_store
     v_store = get_vector_store()
@@ -322,6 +379,7 @@ def ask_ai_tutor(
             auto_approve=req.auto_approve,
             media_parts=attached_bundle["media_parts"],
             attachment_text=attached_bundle["context_text"],
+            conversation_turns=conversation_turns,
         )
         agent_citations = [
             CitationItem(
@@ -370,13 +428,13 @@ def ask_ai_tutor(
                 approval_required=res.approval_required,
                 approval_id=res.approval_id,
                 approval_summary=res.approval_preview.get("subject_name") if isinstance(res.approval_preview, dict) else None,
-                affected_utilities=["Study Planner", "Tasks", "Goals", "Reminders"] if res.approval_required else [],
+                affected_utilities=res.affected_utilities or (["Study Planner", "Tasks", "Goals", "Reminders"] if res.approval_required else []),
                 approval_preview=res.approval_preview,
                 tool_calls=res.tool_calls,
             ),
         )
 
-    # 3. Call Tutor Service (RAG + Attachments + Syllabus + Intent + AI Provider)
+    # 3. Call Tutor Service (RAG + Attachments + Syllabus + Memory + Multi-Turn Turns + AI Provider)
     tutor_resp: TutorResponse = ask_tutor(
         query=question_text,
         subject_id=req.subject_id,
@@ -384,6 +442,8 @@ def ask_ai_tutor(
         db_docs=db_docs,
         user_id=user_id,
         conversation_history=history_text,
+        conversation_turns=conversation_turns,
+        student_memory=student_memory,
         syllabus_context=syllabus_context,
         attached_context=attached_bundle["context_text"],
         attached_sources=attached_bundle["sources"],
@@ -405,7 +465,7 @@ def ask_ai_tutor(
         for s in tutor_resp.sources
     ]
 
-    # 4. Record Assistant Message
+    # 4. Record Assistant Message & commit so Turn 2 always sees Turn 1's reply
     add_message(
         db=db,
         conversation_id=conv.id,
@@ -414,6 +474,7 @@ def ask_ai_tutor(
         agent_name=tutor_resp.model_used,
         citations_json=json.dumps([c.model_dump() for c in citations]) if citations else None
     )
+    db.commit()
 
     return ApiResponse(
         success=True,
@@ -500,9 +561,10 @@ async def _stream_chat_events(
         content=clean_q,
         tool_calls_json=tool_meta_json,
     )
-    history_text = _format_recent_history(db, conv.id)
+    conversation_turns, history_text = _load_recent_turns(db, conv.id)
     db_docs = _load_doc_map(db, user_id=user_id)
     syllabus_context = _load_syllabus_context(db, user_id, subject_id)
+    student_memory = _load_student_memory_context(db, user_id)
     preferred_prov = get_user_preferred_provider(db, user_id, preferred_provider)
     conv_id = conv.id
     from rag.vector_store import get_vector_store
@@ -534,6 +596,7 @@ async def _stream_chat_events(
                     on_event=_on_agent_event,
                     media_parts=media_parts,
                     attachment_text=attached_context,
+                    conversation_turns=conversation_turns,
                 )
                 while not ev_q.empty():
                     ev_t, ev_p = ev_q.get_nowait()
@@ -554,6 +617,7 @@ async def _stream_chat_events(
                             on_event=_on_agent_event,
                             media_parts=media_parts,
                             attachment_text=attached_context,
+                            conversation_turns=conversation_turns,
                         )
                     except Exception as w_exc:
                         result_holder["err"] = w_exc
@@ -604,7 +668,7 @@ async def _stream_chat_events(
                 "approval_required": res.approval_required,
                 "approval_id": res.approval_id,
                 "approval_summary": (res.approval_preview or {}).get("subject_name") if isinstance(res.approval_preview, dict) else None,
-                "affected_utilities": ["Study Planner", "Tasks", "Goals", "Reminders"] if res.approval_required else [],
+                "affected_utilities": res.affected_utilities or (["Study Planner", "Tasks", "Goals", "Reminders"] if res.approval_required else []),
                 "approval_preview": res.approval_preview,
                 "verification": res.verification,
                 "tool_calls": res.tool_calls,
@@ -641,6 +705,13 @@ async def _stream_chat_events(
             }
             return
 
+        has_history = bool(conversation_turns)
+        is_followup = is_followup_message(clean_q, has_history=has_history)
+        retrieval_query = build_retrieval_query(
+            clean_q,
+            conversation_turns=conversation_turns,
+            conversation_history=history_text,
+        )
         is_greeting = is_conversational_message(clean_q) and not has_attachments
         mode_instruction = ANSWER_MODES.get(style, ANSWER_MODES[DEFAULT_ANSWER_MODE])
         sources: List[Dict[str, Any]] = []
@@ -666,33 +737,38 @@ async def _stream_chat_events(
             status_msg = (
                 "Analyzing attached files & searching course notes..."
                 if has_attachments
-                else "Searching course materials..."
+                else (
+                    "Checking previous conversation & course notes..."
+                    if is_followup
+                    else "Searching course materials..."
+                )
             )
             yield {
                 "event": "status",
                 "data": json.dumps({"stage": "retrieving", "message": status_msg})
             }
 
-            # 3. Retrieve relevant chunks (RAG) off the event loop & filter irrelevant hits
+            # 3. Retrieve relevant chunks (RAG) off the event loop (enriched on follow-ups)
             retrieval: RetrievalResult = await anyio.to_thread.run_sync(
                 lambda: retrieve_chunks(
-                    query=clean_q,
+                    query=retrieval_query,
                     top_k=settings.RAG_TOP_K,
                     subject_id=subject_id,
                     user_id=user_id,
                 )
             )
-            relevant_chunks = filter_relevant_chunks(clean_q, retrieval.chunks)
+            relevant_chunks = filter_relevant_chunks(retrieval_query, retrieval.chunks)
             rag_sources = _build_sources(relevant_chunks, db_docs) if relevant_chunks else []
             sources = merge_citation_sources(attached_sources, rag_sources)
             has_material = bool(relevant_chunks or (attached_context and attached_context.strip()))
 
-            # 3B. Automatic real-time web research when current info or external knowledge is needed
+            # 3B. Automatic real-time web research (skipped on conversational follow-ups unless explicitly asked)
             needs_web = should_use_web_research(
                 clean_q,
                 relevant_chunks=relevant_chunks,
                 has_attachments=has_attachments,
                 syllabus_context=syllabus_context,
+                has_history=has_history,
             )
             web_context_block = ""
             if needs_web:
@@ -773,7 +849,14 @@ async def _stream_chat_events(
                     "Inspect every visual detail carefully (equations, diagrams, handwriting, code, screenshots) and answer directly."
                 )
 
-        if history_text:
+        if student_memory:
+            system_prompt += f"\n\nSTUDENT LEARNING PREFERENCES & SAVED MEMORY:\n{student_memory}"
+        if is_followup:
+            system_prompt += (
+                "\n\nFOLLOW-UP DETECTED: The student's latest message appears to follow up on the previous conversation turns. "
+                "Directly address, correct, refine, or continue the exact topic/code discussed earlier — verify correctness and edge cases before answering."
+            )
+        if history_text and not conversation_turns:
             user_prompt = f"RECENT CONVERSATION HISTORY:\n{history_text}\n\n{user_prompt}"
 
         # Event: Status (generating)
@@ -792,11 +875,13 @@ async def _stream_chat_events(
             stream_kwargs["media_parts"] = media_parts
         if needs_web:
             stream_kwargs["enable_web_search"] = True
+        if conversation_turns:
+            stream_kwargs["conversation_turns"] = conversation_turns
         stream_iter = mgr.stream_text_with_resilience(
             prompt=user_prompt,
             system_instruction=system_prompt,
             temperature=0.3,
-            max_tokens=2000,
+            max_tokens=3000,
             preferred=preferred_prov,
             **stream_kwargs,
         )

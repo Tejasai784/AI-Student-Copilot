@@ -639,16 +639,70 @@ def _execute_sql_in_memory(code: str, setup_sql: str = "") -> Dict[str, Any]:
             cur.executescript(setup_sql)
 
         outputs: List[str] = []
+        # Split on semicolons outside string literals / comments so single-line multi-statement SQL works too
         statements: List[str] = []
-        buf = ""
-        for line in (code or "").splitlines():
-            buf += line + "\n"
-            if sqlite3.complete_statement(buf):
-                if buf.strip():
-                    statements.append(buf.strip())
-                buf = ""
-        if buf.strip():
-            statements.append(buf.strip())
+        buf_chars: List[str] = []
+        in_single = False
+        in_double = False
+        in_line_comment = False
+        in_block_comment = False
+        src = code or ""
+        i = 0
+        while i < len(src):
+            ch = src[i]
+            nxt = src[i + 1] if i + 1 < len(src) else ""
+            if in_line_comment:
+                buf_chars.append(ch)
+                if ch == "\n":
+                    in_line_comment = False
+            elif in_block_comment:
+                buf_chars.append(ch)
+                if ch == "*" and nxt == "/":
+                    buf_chars.append(nxt)
+                    i += 1
+                    in_block_comment = False
+            elif in_single:
+                buf_chars.append(ch)
+                if ch == "'" and nxt == "'":
+                    buf_chars.append(nxt)
+                    i += 1
+                elif ch == "'":
+                    in_single = False
+            elif in_double:
+                buf_chars.append(ch)
+                if ch == '"' and nxt == '"':
+                    buf_chars.append(nxt)
+                    i += 1
+                elif ch == '"':
+                    in_double = False
+            else:
+                if ch == "-" and nxt == "-":
+                    buf_chars.append(ch)
+                    buf_chars.append(nxt)
+                    i += 1
+                    in_line_comment = True
+                elif ch == "/" and nxt == "*":
+                    buf_chars.append(ch)
+                    buf_chars.append(nxt)
+                    i += 1
+                    in_block_comment = True
+                elif ch == "'":
+                    in_single = True
+                    buf_chars.append(ch)
+                elif ch == '"':
+                    in_double = True
+                    buf_chars.append(ch)
+                elif ch == ";":
+                    stmt = "".join(buf_chars).strip()
+                    if stmt:
+                        statements.append(stmt)
+                    buf_chars = []
+                else:
+                    buf_chars.append(ch)
+            i += 1
+        tail = "".join(buf_chars).strip()
+        if tail:
+            statements.append(tail)
 
         if not statements:
             return {

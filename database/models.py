@@ -607,3 +607,107 @@ class CodeProgram(Base):
     last_status = Column(String(50), nullable=True)
     created_at = Column(DateTime, default=utc_now, nullable=False)
     updated_at = Column(DateTime, default=utc_now, onupdate=utc_now, nullable=False)
+
+
+# ============================================================================
+# Code Battle (Timed Coding Contests, Anti-Copy Exam Mode & Plagiarism Check)
+# ============================================================================
+
+class CodeBattleProblem(Base):
+    """CodeChef-style coding problem with sample + hidden server-side grading test cases."""
+    __tablename__ = "code_battle_problems"
+
+    id = Column(Integer, primary_key=True, index=True)
+    code = Column(String(40), unique=True, nullable=False, index=True)
+    title = Column(String(200), nullable=False)
+    difficulty = Column(String(20), nullable=False, index=True)  # low | medium | high
+    topic = Column(String(80), nullable=False, index=True)
+    source = Column(String(30), default="checklist", nullable=False)  # checklist | online_classic | ai_web
+    source_label = Column(String(120), nullable=True)
+    source_url = Column(String(500), nullable=True)
+    points = Column(Integer, default=100, nullable=False)
+    time_limit_ms = Column(Integer, default=2000, nullable=False)
+    memory_limit_mb = Column(Integer, default=256, nullable=False)
+    recommended_minutes = Column(Integer, default=15, nullable=False)
+    statement = Column(Text, nullable=False)
+    input_format = Column(Text, nullable=False)
+    output_format = Column(Text, nullable=False)
+    constraints = Column(Text, nullable=False)
+    sample_cases_json = Column(Text, nullable=False, default="[]")
+    hidden_cases_json = Column(Text, nullable=False, default="[]")
+    starter_templates_json = Column(Text, nullable=False, default="{}")
+    reference_solution_python = Column(Text, nullable=True)
+    complexity_hint = Column(String(180), nullable=True)
+    editorial_hint = Column(Text, nullable=True)
+    created_by_user_id = Column(Integer, ForeignKey("users.id", ondelete="SET NULL"), nullable=True)
+    created_at = Column(DateTime, default=utc_now, nullable=False)
+
+
+class CodeBattleAttempt(Base):
+    """Timed Code Battle contest session for a student."""
+    __tablename__ = "code_battle_attempts"
+
+    id = Column(Integer, primary_key=True, index=True)
+    user_id = Column(Integer, ForeignKey("users.id", ondelete="CASCADE"), nullable=False, index=True)
+    title = Column(String(200), nullable=False)
+    difficulty = Column(String(20), nullable=False, index=True)  # low | medium | high
+    num_problems = Column(Integer, nullable=False)
+    language = Column(String(30), nullable=False, default="python")
+    include_online = Column(Boolean, default=True, nullable=False)
+    generation_mode = Column(String(30), default="smart_mix", nullable=False)  # smart_mix | ai_online
+    anti_copy_enabled = Column(Boolean, default=True, nullable=False)
+    time_limit_seconds = Column(Integer, nullable=False)
+    started_at = Column(DateTime, default=utc_now, nullable=False)
+    deadline_at = Column(DateTime, nullable=False)
+    submitted_at = Column(DateTime, nullable=True)
+    duration_seconds = Column(Integer, default=0, nullable=False)
+    status = Column(String(25), default="IN_PROGRESS", nullable=False, index=True)  # IN_PROGRESS | SUBMITTED | EXPIRED
+    problem_ids_json = Column(Text, nullable=False, default="[]")
+    drafts_json = Column(Text, nullable=False, default="{}")
+    total_score = Column(Float, default=0.0, nullable=False)
+    max_score = Column(Float, default=0.0, nullable=False)
+    accuracy = Column(Float, default=0.0, nullable=False)
+    solved_count = Column(Integer, default=0, nullable=False)
+    tab_switch_count = Column(Integer, default=0, nullable=False)
+    blur_count = Column(Integer, default=0, nullable=False)
+    copy_block_count = Column(Integer, default=0, nullable=False)
+    paste_block_count = Column(Integer, default=0, nullable=False)
+    large_paste_count = Column(Integer, default=0, nullable=False)
+    fullscreen_exit_count = Column(Integer, default=0, nullable=False)
+    integrity_status = Column(String(25), default="CLEAN", nullable=False)  # CLEAN | WARNING | FLAGGED
+    created_at = Column(DateTime, default=utc_now, nullable=False)
+
+
+class CodeBattleSubmission(Base):
+    """Per-problem final submission, test verdict, error diagnosis & plagiarism score."""
+    __tablename__ = "code_battle_submissions"
+
+    id = Column(Integer, primary_key=True, index=True)
+    attempt_id = Column(Integer, ForeignKey("code_battle_attempts.id", ondelete="CASCADE"), nullable=False, index=True)
+    problem_id = Column(Integer, ForeignKey("code_battle_problems.id", ondelete="CASCADE"), nullable=False, index=True)
+    user_id = Column(Integer, ForeignKey("users.id", ondelete="CASCADE"), nullable=False, index=True)
+    language = Column(String(30), nullable=False)
+    code = Column(Text, nullable=False, default="")
+    verdict = Column(String(40), nullable=False, default="Not Attempted")
+    passed_cases = Column(Integer, default=0, nullable=False)
+    total_cases = Column(Integer, default=0, nullable=False)
+    score = Column(Float, default=0.0, nullable=False)
+    max_score = Column(Float, default=100.0, nullable=False)
+    time_ms = Column(Float, default=0.0, nullable=False)
+    compile_output = Column(Text, nullable=True)
+    stderr = Column(Text, nullable=True)
+    error_analysis = Column(Text, nullable=True)
+    test_results_json = Column(Text, nullable=False, default="[]")
+    submitted_at = Column(DateTime, default=utc_now, nullable=False)
+
+
+class CodeBattleIntegrityEvent(Base):
+    """Audit event for anti-copy violations, tab switches, blur, and large paste bursts."""
+    __tablename__ = "code_battle_integrity_events"
+
+    id = Column(Integer, primary_key=True, index=True)
+    attempt_id = Column(Integer, ForeignKey("code_battle_attempts.id", ondelete="CASCADE"), nullable=False, index=True)
+    user_id = Column(Integer, ForeignKey("users.id", ondelete="CASCADE"), nullable=False, index=True)
+    event_type = Column(String(40), nullable=False, index=True)
+    detail = Column(String(300), nullable=True)
+    created_at = Column(DateTime, default=utc_now, nullable=False)

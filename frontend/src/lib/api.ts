@@ -43,6 +43,11 @@ import {
   CalendarEventItem,
   TimetableSlotItem,
   CalendarSummaryData,
+  CodeBattleCatalog,
+  CodeBattleAttemptSummary,
+  CodeBattleAttemptDetail,
+  CodeBattleSampleRunResponse,
+  CodeBattleLeaderboardRow,
 } from '../types';
 
 const BROWSER_WANDBOX_COMPILERS: Record<string, string[]> = {
@@ -1313,5 +1318,103 @@ export const api = {
     if (section) qs.set('section', section);
     const res = await apiFetch(`${API_BASE}/calendar/summary?${qs.toString()}`);
     return handleResponse<CalendarSummaryData>(res);
+  },
+
+  // 16. Code Battle (Timed CodeChef-Style Contests & Anti-Copy Mode)
+  async getCodeBattleCatalog(): Promise<CodeBattleCatalog> {
+    const res = await apiFetch(`${API_BASE}/code-battle/catalog`);
+    return handleResponse<CodeBattleCatalog>(res);
+  },
+
+  async startCodeBattle(payload: {
+    num_problems: number;
+    difficulty: 'low' | 'medium' | 'high';
+    language: string;
+    include_online: boolean;
+    generation_mode: 'smart_mix' | 'ai_online';
+    anti_copy_enabled: boolean;
+    custom_time_minutes?: number;
+  }): Promise<CodeBattleAttemptDetail> {
+    const res = await apiFetch(`${API_BASE}/code-battle/attempts/start`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    });
+    return handleResponse<CodeBattleAttemptDetail>(res);
+  },
+
+  async getCodeBattleHistory(): Promise<CodeBattleAttemptSummary[]> {
+    const res = await apiFetch(`${API_BASE}/code-battle/attempts`);
+    return handleResponse<CodeBattleAttemptSummary[]>(res);
+  },
+
+  async getCodeBattleDetail(attemptId: number): Promise<CodeBattleAttemptDetail> {
+    const res = await apiFetch(`${API_BASE}/code-battle/attempts/${attemptId}`);
+    return handleResponse<CodeBattleAttemptDetail>(res);
+  },
+
+  async saveCodeBattleDraft(
+    attemptId: number,
+    payload: { problem_id: number; language: string; code: string }
+  ): Promise<{ saved: boolean }> {
+    const res = await apiFetch(`${API_BASE}/code-battle/attempts/${attemptId}/draft`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    });
+    return handleResponse<{ saved: boolean }>(res);
+  },
+
+  async logCodeBattleIntegrity(
+    attemptId: number,
+    payload: { event_type: string; detail?: string }
+  ): Promise<{ recorded: boolean; integrity_status: string; counts: Record<string, number> }> {
+    const res = await apiFetch(`${API_BASE}/code-battle/attempts/${attemptId}/integrity`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    });
+    return handleResponse(res);
+  },
+
+  async runCodeBattleSample(
+    attemptId: number,
+    payload: { problem_id: number; language: string; code: string }
+  ): Promise<CodeBattleSampleRunResponse> {
+    const res = await apiFetch(`${API_BASE}/code-battle/attempts/${attemptId}/run-sample`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    });
+    return handleResponse<CodeBattleSampleRunResponse>(res);
+  },
+
+  async submitCodeBattle(
+    attemptId: number,
+    payload: { solutions: Record<string, { language: string; code: string }>; timed_out?: boolean }
+  ): Promise<CodeBattleAttemptDetail> {
+    const res = await apiFetch(`${API_BASE}/code-battle/attempts/${attemptId}/submit`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    });
+    return handleResponse<CodeBattleAttemptDetail>(res);
+  },
+
+  async analyzeCodeBattleProblem(
+    attemptId: number,
+    problemId: number
+  ): Promise<{ analysis: string; model_used: string }> {
+    const res = await apiFetch(`${API_BASE}/code-battle/attempts/${attemptId}/analyze-problem`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ problem_id: problemId }),
+    });
+    return handleResponse<{ analysis: string; model_used: string }>(res);
+  },
+
+  async getCodeBattleLeaderboard(): Promise<CodeBattleLeaderboardRow[]> {
+    const res = await apiFetch(`${API_BASE}/code-battle/leaderboard`);
+    return handleResponse<CodeBattleLeaderboardRow[]>(res);
   },
 };

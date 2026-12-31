@@ -77,6 +77,7 @@ class OrchestratorResult:
     approval_required: bool = False
     approval_id: Optional[int] = None
     approval_preview: Optional[Dict[str, Any]] = None
+    affected_utilities: List[str] = field(default_factory=list)
     verification: Optional[Dict[str, Any]] = None
     tool_calls: List[Dict[str, Any]] = field(default_factory=list)
     model_used: Optional[str] = None

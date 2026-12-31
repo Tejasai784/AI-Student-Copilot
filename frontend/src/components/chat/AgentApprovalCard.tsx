@@ -1,14 +1,18 @@
 import React, { useEffect, useState } from 'react';
 import {
+  BookOpen,
+  Calculator,
   Calendar,
   CheckCircle2,
   Clock,
+  Code2,
   Cpu,
   Edit3,
   ExternalLink,
   Loader2,
   ShieldCheck,
   Sparkles,
+  Swords,
   Wrench,
   XCircle,
 } from 'lucide-react';
@@ -61,7 +65,7 @@ export const AgentApprovalCard: React.FC<AgentApprovalCardProps> = ({
     approvalRequired ? 'PENDING' : initialVerification ? 'EXECUTED' : 'COMPLETED'
   );
   const [preview, setPreview] = useState<AgentPlanPreview | undefined>(initialPreview);
-  const [utilities, setUtilities] = useState<string[]>(initialUtilities || ['Study Planner', 'Tasks', 'Reminders']);
+  const [utilities, setUtilities] = useState<string[]>(initialUtilities || []);
   const [verification, setVerification] = useState<Record<string, any> | undefined>(initialVerification);
   const [submitting, setSubmitting] = useState(false);
   const [editing, setEditing] = useState(false);
@@ -390,6 +394,58 @@ export const AgentApprovalCard: React.FC<AgentApprovalCardProps> = ({
         </div>
       )}
 
+      {/* Quick Utility Deep Links when read-only utility tools ran */}
+      {!approvalId && onNavigate && utilities.length > 0 && (
+        <div className="flex flex-wrap items-center gap-2 pt-0.5">
+          <span className="text-[10px] font-mono uppercase text-ink-muted">Open Utility:</span>
+          {utilities.includes('Code Battle') && (
+            <button
+              type="button"
+              onClick={() => onNavigate('code_battle')}
+              className="px-2.5 py-1 rounded-lg bg-surface border border-border hover:border-focus/40 text-ink font-semibold text-[11px] flex items-center gap-1"
+            >
+              <Swords size={11} className="text-focus" /> Open Code Battle
+            </button>
+          )}
+          {utilities.includes('Code IDE') && (
+            <button
+              type="button"
+              onClick={() => onNavigate('code_ide')}
+              className="px-2.5 py-1 rounded-lg bg-surface border border-border hover:border-focus/40 text-ink font-semibold text-[11px] flex items-center gap-1"
+            >
+              <Code2 size={11} className="text-focus" /> Open Code IDE
+            </button>
+          )}
+          {utilities.includes('Academic Calendar') && (
+            <button
+              type="button"
+              onClick={() => onNavigate('calendar')}
+              className="px-2.5 py-1 rounded-lg bg-surface border border-border hover:border-focus/40 text-ink font-semibold text-[11px] flex items-center gap-1"
+            >
+              <Calendar size={11} className="text-focus" /> Open Calendar
+            </button>
+          )}
+          {utilities.includes('Scientific Calculator') && (
+            <button
+              type="button"
+              onClick={() => onNavigate('calculator')}
+              className="px-2.5 py-1 rounded-lg bg-surface border border-border hover:border-focus/40 text-ink font-semibold text-[11px] flex items-center gap-1"
+            >
+              <Calculator size={11} className="text-focus" /> Open Calculator
+            </button>
+          )}
+          {utilities.includes('Course Materials') && (
+            <button
+              type="button"
+              onClick={() => onNavigate('materials')}
+              className="px-2.5 py-1 rounded-lg bg-surface border border-border hover:border-focus/40 text-ink font-semibold text-[11px] flex items-center gap-1"
+            >
+              <BookOpen size={11} className="text-focus" /> Open Materials
+            </button>
+          )}
+        </div>
+      )}
+
       {/* Executed & DB-Verified Banner with Deep Utility Links */}
       {approvalStatus === 'EXECUTED' && (
         <div className="rounded-xl bg-good/10 border border-good/30 p-3 flex flex-wrap items-center justify-between gap-2">
@@ -407,20 +463,69 @@ export const AgentApprovalCard: React.FC<AgentApprovalCardProps> = ({
           <div className="flex flex-wrap items-center gap-2">
             {onNavigate && (
               <>
-                <button
-                  type="button"
-                  onClick={() => onNavigate('planner')}
-                  className="px-2.5 py-1 rounded-lg bg-surface border border-border hover:border-focus/40 text-ink font-semibold text-[11px] flex items-center gap-1"
-                >
-                  <Clock size={11} className="text-focus" /> Open Planner
-                </button>
-                <button
-                  type="button"
-                  onClick={() => onNavigate('goals')}
-                  className="px-2.5 py-1 rounded-lg bg-surface border border-border hover:border-focus/40 text-ink font-semibold text-[11px] flex items-center gap-1"
-                >
-                  <ExternalLink size={11} className="text-focus" /> Open Goals
-                </button>
+                {(utilities.length === 0 || utilities.includes('Study Planner')) && (
+                  <button
+                    type="button"
+                    onClick={() => onNavigate('planner')}
+                    className="px-2.5 py-1 rounded-lg bg-surface border border-border hover:border-focus/40 text-ink font-semibold text-[11px] flex items-center gap-1"
+                  >
+                    <Clock size={11} className="text-focus" /> Open Planner
+                  </button>
+                )}
+                {(utilities.length === 0 || utilities.includes('Goals') || utilities.includes('Tasks')) && (
+                  <button
+                    type="button"
+                    onClick={() => onNavigate('goals')}
+                    className="px-2.5 py-1 rounded-lg bg-surface border border-border hover:border-focus/40 text-ink font-semibold text-[11px] flex items-center gap-1"
+                  >
+                    <ExternalLink size={11} className="text-focus" /> Open Goals
+                  </button>
+                )}
+                {utilities.includes('Code Battle') && (
+                  <button
+                    type="button"
+                    onClick={() => onNavigate('code_battle')}
+                    className="px-2.5 py-1 rounded-lg bg-surface border border-border hover:border-focus/40 text-ink font-semibold text-[11px] flex items-center gap-1"
+                  >
+                    <Swords size={11} className="text-focus" /> Open Code Battle
+                  </button>
+                )}
+                {utilities.includes('Code IDE') && (
+                  <button
+                    type="button"
+                    onClick={() => onNavigate('code_ide')}
+                    className="px-2.5 py-1 rounded-lg bg-surface border border-border hover:border-focus/40 text-ink font-semibold text-[11px] flex items-center gap-1"
+                  >
+                    <Code2 size={11} className="text-focus" /> Open Code IDE
+                  </button>
+                )}
+                {utilities.includes('Academic Calendar') && (
+                  <button
+                    type="button"
+                    onClick={() => onNavigate('calendar')}
+                    className="px-2.5 py-1 rounded-lg bg-surface border border-border hover:border-focus/40 text-ink font-semibold text-[11px] flex items-center gap-1"
+                  >
+                    <Calendar size={11} className="text-focus" /> Open Calendar
+                  </button>
+                )}
+                {utilities.includes('Scientific Calculator') && (
+                  <button
+                    type="button"
+                    onClick={() => onNavigate('calculator')}
+                    className="px-2.5 py-1 rounded-lg bg-surface border border-border hover:border-focus/40 text-ink font-semibold text-[11px] flex items-center gap-1"
+                  >
+                    <Calculator size={11} className="text-focus" /> Open Calculator
+                  </button>
+                )}
+                {utilities.includes('Course Materials') && (
+                  <button
+                    type="button"
+                    onClick={() => onNavigate('materials')}
+                    className="px-2.5 py-1 rounded-lg bg-surface border border-border hover:border-focus/40 text-ink font-semibold text-[11px] flex items-center gap-1"
+                  >
+                    <BookOpen size={11} className="text-focus" /> Open Materials
+                  </button>
+                )}
               </>
             )}
             <a

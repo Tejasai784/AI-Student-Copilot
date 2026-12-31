@@ -1,6 +1,7 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import Editor, { OnMount } from '@monaco-editor/react';
 import {
+  AlertCircle,
   Check,
   CheckCircle2,
   Code2,
@@ -10,8 +11,11 @@ import {
   FilePlus2,
   FlaskConical,
   FolderOpen,
+  Gamepad2,
   Keyboard,
   Loader2,
+  Maximize2,
+  Minimize2,
   Play,
   Plus,
   RefreshCw,
@@ -78,6 +82,61 @@ const FALLBACK_LANGUAGES: CodeLanguageSpec[] = [
   },
 ];
 
+const PREVIEW_RUNTIME_BRIDGE = `<script>(function(){
+  function makeMemoryStorage(){
+    var d=Object.create(null);
+    return {
+      getItem:function(k){k=String(k);return Object.prototype.hasOwnProperty.call(d,k)?d[k]:null;},
+      setItem:function(k,v){d[String(k)]=String(v);},
+      removeItem:function(k){delete d[String(k)];},
+      clear:function(){d=Object.create(null);},
+      key:function(i){var keys=Object.keys(d);return i>=0&&i<keys.length?keys[i]:null;},
+      get length(){return Object.keys(d).length;}
+    };
+  }
+  ['localStorage','sessionStorage'].forEach(function(name){
+    try{var s=window[name];var t='__asip_test__';s.setItem(t,'1');s.removeItem(t);}
+    catch(_e){
+      try{Object.defineProperty(window,name,{value:makeMemoryStorage(),configurable:true});}catch(_e2){}
+    }
+  });
+  function emitErr(msg){
+    try{window.parent&&window.parent.postMessage({__asipPreviewError:true,message:String(msg||'Runtime error')},'*');}catch(_e){}
+  }
+  window.addEventListener('error',function(ev){
+    emitErr((ev.message||'Script error')+(ev.lineno?' (line '+ev.lineno+')':''));
+  });
+  window.addEventListener('unhandledrejection',function(ev){
+    var r=ev.reason;
+    emitErr('Unhandled promise rejection: '+(r&&r.message?r.message:String(r)));
+  });
+  var origErr=console.error;
+  console.error=function(){
+    try{emitErr(Array.prototype.slice.call(arguments).map(function(a){return a&&a.message?a.message:String(a);}).join(' '));}catch(_e){}
+    if(origErr)return origErr.apply(console,arguments);
+  };
+  document.addEventListener('pointerdown',function(){try{window.focus();}catch(_e){}},true);
+})();</script>`;
+
+function buildPreviewDocument(rawHtml: string, cssModeCode?: string): string {
+  const source =
+    cssModeCode !== undefined
+      ? `<!DOCTYPE html><html><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width,initial-scale=1.0"><style>${cssModeCode}</style></head><body>${rawHtml || ''}</body></html>`
+      : rawHtml || '';
+
+  if (!source.trim()) {
+    return `<!DOCTYPE html><html><head><meta charset="UTF-8">${PREVIEW_RUNTIME_BRIDGE}</head><body style="font-family:system-ui,sans-serif;padding:24px;color:#64748b">Write HTML in the editor and click <strong>Preview</strong>.</body></html>`;
+  }
+
+  if (/<head[\s>]/i.test(source)) {
+    return source.replace(/<head([^>]*)>/i, `<head$1>${PREVIEW_RUNTIME_BRIDGE}`);
+  }
+  if (/<html[\s>]/i.test(source)) {
+    return source.replace(/<html([^>]*)>/i, `<html$1><head><meta charset="UTF-8">${PREVIEW_RUNTIME_BRIDGE}</head>`);
+  }
+  return `<!DOCTYPE html><html lang="en"><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width,initial-scale=1.0">${PREVIEW_RUNTIME_BRIDGE}</head><body>${source}</body></html>`;
+}
+
 function stripMatchingPrefixes(stdout: string, prefixes: string[]): string {
   let out = (stdout || '').replace(/\r\n/g, '\n');
   for (const p of prefixes) {
@@ -122,11 +181,15 @@ export const CodeIdeView: React.FC = () => {
   const [lastResult, setLastResult] = useState<CodeExecuteResponse | null>(null);
   const [testReport, setTestReport] = useState<CodeTestRunResponse | null>(null);
   const [previewDoc, setPreviewDoc] = useState<string>('');
+  const [previewNonce, setPreviewNonce] = useState<number>(0);
+  const [previewErrors, setPreviewErrors] = useState<string[]>([]);
+  const [previewExpanded, setPreviewExpanded] = useState<boolean>(false);
   const [copiedCode, setCopiedCode] = useState<boolean>(false);
   const [copiedOut, setCopiedOut] = useState<boolean>(false);
   const [toast, setToast] = useState<{ kind: 'ok' | 'err'; text: string } | null>(null);
 
   const termRef = useRef<XtermHandle | null>(null);
+  const previewIframeRef = useRef<HTMLIFrameElement | null>(null);
   const sessionRef = useRef<PromptSessionState | null>(null);
   const lastTranscriptRef = useRef<string>('');
   const runRef = useRef<() => void>(() => {});
@@ -239,11 +302,13 @@ export const CodeIdeView: React.FC = () => {
 
     if (spec.mode === 'preview') {
       setRightTab('preview');
+      setPreviewErrors([]);
       setPreviewDoc(
         spec.id === 'css'
-          ? `<!DOCTYPE html><html><head><meta charset="UTF-8"><style>${spec.starter_code}</style></head><body>${spec.companion_html || ''}</body></html>`
-          : spec.starter_code
+          ? buildPreviewDocument(spec.companion_html || '', spec.starter_code)
+          : buildPreviewDocument(spec.starter_code)
       );
+      setPreviewNonce((n) => n + 1);
     } else {
       setRightTab('terminal');
       window.setTimeout(() => {
@@ -290,14 +355,25 @@ export const CodeIdeView: React.FC = () => {
   }, []);
 
   useEffect(() => {
+    const onMsg = (event: MessageEvent) => {
+      if (!previewIframeRef.current || event.source !== previewIframeRef.current.contentWindow) return;
+      if (event.data && event.data.__asipPreviewError === true) {
+        const msg = String(event.data.message || 'Runtime error');
+        setPreviewErrors((prev) => (prev[prev.length - 1] === msg ? prev : [...prev.slice(-4), msg]));
+      }
+    };
+    window.addEventListener('message', onMsg);
+    return () => window.removeEventListener('message', onMsg);
+  }, []);
+
+  useEffect(() => {
     if (!isPreviewMode) return;
     const timer = window.setTimeout(() => {
+      setPreviewErrors([]);
       if (selectedLangId === 'css') {
-        setPreviewDoc(
-          `<!DOCTYPE html><html><head><meta charset="UTF-8"><style>${code}</style></head><body>${companionHtml}</body></html>`
-        );
+        setPreviewDoc(buildPreviewDocument(companionHtml, code));
       } else {
-        setPreviewDoc(code);
+        setPreviewDoc(buildPreviewDocument(code));
       }
     }, 260);
     return () => window.clearTimeout(timer);
@@ -606,17 +682,29 @@ export const CodeIdeView: React.FC = () => {
     }
   };
 
+  const focusPreviewFrame = () => {
+    window.setTimeout(() => {
+      try {
+        previewIframeRef.current?.focus();
+        previewIframeRef.current?.contentWindow?.focus();
+      } catch {
+        // ignore sandbox focus errors
+      }
+    }, 80);
+  };
+
   const handleRun = async () => {
     if (isPreviewMode) {
+      setPreviewErrors([]);
       if (selectedLangId === 'css') {
-        setPreviewDoc(
-          `<!DOCTYPE html><html><head><meta charset="UTF-8"><style>${code}</style></head><body>${companionHtml}</body></html>`
-        );
+        setPreviewDoc(buildPreviewDocument(companionHtml, code));
       } else {
-        setPreviewDoc(code);
+        setPreviewDoc(buildPreviewDocument(code));
       }
+      setPreviewNonce((n) => n + 1);
       setRightTab('preview');
-      notify('ok', `${currentLang.label} preview updated.`);
+      focusPreviewFrame();
+      notify('ok', `${currentLang.label} preview updated & focused.`);
       return;
     }
 
@@ -1249,27 +1337,113 @@ export const CodeIdeView: React.FC = () => {
               )}
 
               {isPreviewMode && (
-                <button
-                  type="button"
-                  onClick={() => void handleRun()}
-                  className="p-1 rounded text-ink-muted hover:text-ink"
-                  title="Reload preview"
-                >
-                  <RefreshCw size={12} />
-                </button>
+                <div className="flex items-center gap-1 flex-shrink-0">
+                  <button
+                    type="button"
+                    onClick={focusPreviewFrame}
+                    className="p-1 rounded text-ink-muted hover:text-focus"
+                    title="Focus preview for keyboard controls (games)"
+                  >
+                    <Gamepad2 size={13} />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setPreviewExpanded((prev) => !prev)}
+                    className="p-1 rounded text-ink-muted hover:text-ink"
+                    title={previewExpanded ? 'Exit fullscreen preview' : 'Expand preview'}
+                  >
+                    {previewExpanded ? <Minimize2 size={12} /> : <Maximize2 size={12} />}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => void handleRun()}
+                    className="p-1 rounded text-ink-muted hover:text-ink"
+                    title="Reload preview"
+                  >
+                    <RefreshCw size={12} />
+                  </button>
+                </div>
               )}
             </div>
 
             {/* Tab Content */}
             <div className="flex-1 min-h-0 flex flex-col p-2.5 gap-2.5 overflow-y-auto">
               {isPreviewMode ? (
-                <div className="flex-1 min-h-[240px] rounded-xl overflow-hidden border border-border bg-white shadow-inner">
-                  <iframe
-                    title="HTML/CSS Live Sandbox Preview"
-                    sandbox="allow-scripts"
-                    srcDoc={previewDoc}
-                    className="w-full h-full border-0 bg-white"
-                  />
+                <div
+                  className={
+                    previewExpanded
+                      ? 'fixed inset-3 z-50 flex flex-col rounded-2xl border border-focus/40 bg-surface shadow-2xl overflow-hidden'
+                      : 'flex-1 min-h-[300px] lg:min-h-0 flex flex-col gap-2'
+                  }
+                >
+                  {previewExpanded && (
+                    <div className="h-10 px-3 border-b border-border bg-surface-muted/60 flex items-center justify-between flex-shrink-0">
+                      <span className="text-xs font-semibold text-ink flex items-center gap-1.5">
+                        <Eye size={13} className="text-focus" />
+                        <span>{title || 'HTML/CSS Live Preview'}</span>
+                      </span>
+                      <div className="flex items-center gap-1.5">
+                        <button
+                          type="button"
+                          onClick={focusPreviewFrame}
+                          className="px-2 py-1 rounded-md border border-border bg-surface text-[11px] font-medium text-ink hover:border-focus/40"
+                        >
+                          Focus Controls
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => void handleRun()}
+                          className="px-2 py-1 rounded-md border border-border bg-surface text-[11px] font-medium text-ink hover:border-focus/40 flex items-center gap-1"
+                        >
+                          <RefreshCw size={11} />
+                          <span>Restart</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setPreviewExpanded(false)}
+                          className="p-1 rounded-md hover:bg-surface-muted text-ink-muted hover:text-ink"
+                          aria-label="Close fullscreen preview"
+                        >
+                          <X size={15} />
+                        </button>
+                      </div>
+                    </div>
+                  )}
+
+                  <div className="relative flex-1 min-h-[280px] rounded-xl overflow-hidden border border-border bg-white shadow-inner">
+                    <iframe
+                      key={previewNonce}
+                      ref={previewIframeRef}
+                      tabIndex={0}
+                      title="HTML/CSS Live Sandbox Preview"
+                      sandbox="allow-scripts allow-modals allow-forms allow-popups"
+                      srcDoc={previewDoc}
+                      className="absolute inset-0 w-full h-full border-0 bg-white"
+                    />
+                  </div>
+
+                  {previewErrors.length > 0 && (
+                    <div className="rounded-xl border border-weak/30 bg-weak/10 px-3 py-2 text-[11px] font-mono text-weak flex items-start justify-between gap-2 flex-shrink-0">
+                      <div className="flex items-start gap-2 min-w-0">
+                        <AlertCircle size={14} className="flex-shrink-0 mt-0.5" />
+                        <div className="space-y-0.5 min-w-0">
+                          {previewErrors.map((errMsg, idx) => (
+                            <p key={idx} className="break-words">
+                              {errMsg}
+                            </p>
+                          ))}
+                        </div>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => setPreviewErrors([])}
+                        className="text-weak hover:opacity-75 flex-shrink-0"
+                        aria-label="Clear preview errors"
+                      >
+                        <X size={12} />
+                      </button>
+                    </div>
+                  )}
                 </div>
               ) : rightTab === 'terminal' ? (
                 <>

@@ -148,17 +148,152 @@ _WORKSPACE_ONLY_RE = re.compile(
 )
 
 
+_FOLLOWUP_CUE_RE = re.compile(
+    r"\b("
+    r"it|that|this|these|those|above|previous|earlier|"
+    r"last\s+(?:answer|response|code|program|example|explanation|one|pseudocode|algorithm)|"
+    r"same|again|more|continu\w*|go\s+on|next\s+step|elaborat\w*|expand\w*|simplif\w*|shorter|longer|"
+    r"correct\w*|fix\w*|debug\w*|wrong|incorrect|mistake\w*|bug\w*|not\s+working|doesn'?t\s+work|error\w*|"
+    r"modif\w*|updat\w*|chang\w*|rewrit\w*|improv\w*|optimiz\w*|refactor\w*|complet\w*|revis\w*|"
+    r"full\s+code|whole\s+code|entire\s+code|complete\s+code|working\s+code|proper\s+code|right\s+code|actual\s+code|runnable\s+code|"
+    r"add\s+comments?|with\s+comments?|without\s+comments?|dry\s*run\w*|trace\b|edge\s+cases?|time\s+complexity|space\s+complexity|"
+    r"line\s+by\s+line|step\s+by\s+step|iterativ\w*|recursiv\w*|pseudocode|pseudo[\s-]*code|source\s+code|implement\w*|"
+    r"explain\s+(?:it|that|this|again|line\s+by\s+line|step\s+by\s+step|better|simply|briefly|more|further)|"
+    r"(?:in|using)\s+(?:c|c\+\+|cpp|python|java|javascript|js|typescript|ts|rust|go|golang|php|sql)|"
+    r"convert\s+(?:it|that|this)?\s*to|translate\s+(?:it|that|this)?\s*to|"
+    r"give\s+(?:me\s+)?(?:the\s+)?(?:correct\w*|right|proper|fixed?|working|full|whole|entire|complete\w*|updated?|revised?|improved?|optimized?|actual|runnable|another|same|better|real|final|exact|code|program|solution|implementation|pseudocode)\b"
+    r")\b",
+    re.I,
+)
+
+# Strong cues that clearly refer back to or refine the active conversation turn
+_STRONG_FOLLOWUP_RE = re.compile(
+    r"\b("
+    r"it|that|this|these|those|above|previous|earlier|same|again|continu\w*|go\s+on|next\s+step|"
+    r"last\s+(?:answer|response|code|program|example|explanation|one|pseudocode|algorithm)|"
+    r"correct\w*|fix\w*|debug\w*|wrong|incorrect|mistake\w*|bug\w*|not\s+working|doesn'?t\s+work|"
+    r"modif\w*|updat\w*|rewrit\w*|improv\w*|optimiz\w*|refactor\w*|revis\w*|elaborat\w*|simplif\w*|"
+    r"full\s+code|whole\s+code|entire\s+code|complete\s+code|working\s+code|proper\s+code|right\s+code|actual\s+code|runnable\s+code|"
+    r"add\s+comments?|with\s+comments?|without\s+comments?|dry\s*run\w*|trace\s+it|edge\s+cases?|"
+    r"line\s+by\s+line|step\s+by\s+step|iterativ\w*|recursiv\w*|why\??$|"
+    r"convert\s+(?:it|that|this)?\s*to|translate\s+(?:it|that|this)?\s*to|"
+    r"(?:in|using)\s+(?:c|c\+\+|cpp|python|java|javascript|js|typescript|ts|rust|go|golang|php|sql)|"
+    r"explain\s+(?:it|that|this|again|better|simply|briefly|more|further)"
+    r")\b",
+    re.I,
+)
+
+_NEW_TOPIC_CS_RE = re.compile(
+    r"\b(pseudo[\s-]*code|algorithm|binary\s+search|linear\s+search|circular\s+queue|linked\s+list|"
+    r"stack|queue|sorting|bubble\s+sort|merge\s+sort|quick\s+sort|quicksort|mergesort|insertion\s+sort|"
+    r"selection\s+sort|heap\s*sort|binary\s+tree|bst|avl|graph|dfs|bfs|dijkstra|recursion|dynamic\s+programming)\b",
+    re.I,
+)
+
+_GENERIC_CODE_WORDS = {
+    "code", "program", "script", "solution", "answer", "example", "version", "one",
+    "implementation", "implement", "algorithm", "pseudocode", "pseudo", "source", "snippet", "logic",
+    "correct", "corrected", "correcting", "right", "proper", "fix", "fixed", "fixing",
+    "working", "full", "whole", "entire", "complete", "completed", "better",
+    "update", "updated", "improve", "improved", "optimize", "optimized", "revise", "revised",
+    "wrong", "incorrect", "again", "please", "bro", "now", "give", "show", "write", "make", "send",
+    "debug", "rewrite", "rewritten", "explain", "modify", "modified", "change", "changed",
+    "using", "with", "without", "the", "a", "an", "me", "my", "it", "that", "this", "these", "those",
+    "above", "previous", "earlier", "in", "to", "for", "of", "on", "is", "are", "not", "still", "also",
+    "same", "more", "some", "any", "output", "step", "line", "by", "dry", "run", "trace", "comment",
+    "comments", "complexity", "time", "space", "edge", "case", "cases", "why", "how", "what", "about",
+    "then", "next", "instead", "iterative", "recursive", "simple", "simply", "brief", "briefly",
+    "detail", "detailed", "only", "just", "real", "actual", "runnable", "executable", "final", "exact",
+    "here", "there", "bug", "bugs", "error", "errors", "mistake", "mistakes", "issue", "issues",
+    "continue", "elaborate", "expand", "simplify", "shorter", "longer", "convert", "translate",
+    "python", "java", "cpp", "javascript", "js", "typescript", "ts", "rust", "go", "golang", "php", "sql",
+}
+
+
+def is_followup_message(query: str, has_history: bool = False) -> bool:
+    """Detects whether a message refers to or refines a prior turn in the active conversation."""
+    if not has_history:
+        return False
+    clean = (query or "").strip()
+    if not clean or is_conversational_message(clean):
+        return False
+    if _EXPLICIT_WEB_RE.search(clean):
+        return False
+
+    words = re.findall(r"[a-zA-Z0-9_+#]+", clean.lower())
+    if not words:
+        return False
+
+    non_generic = [w for w in words if w not in _GENERIC_CODE_WORDS and len(w) >= 3]
+
+    # Strong referential / refinement / code-fix cues (e.g. "give the corrected code", "give the full code", "explain this")
+    if _STRONG_FOLLOWUP_RE.search(clean):
+        if len(non_generic) <= 2:
+            return True
+        if len(words) <= 8 and len(non_generic) <= 2:
+            return True
+
+    # General follow-up cue when message carries no new standalone domain topic
+    if _FOLLOWUP_CUE_RE.search(clean) and not non_generic:
+        return True
+
+    # Short underspecified messages like "why?", "full code", "give code", "show full implementation"
+    if len(words) <= 6 and not non_generic:
+        return True
+
+    return False
+
+
+def build_retrieval_query(
+    query: str,
+    conversation_turns: Optional[List[Dict[str, str]]] = None,
+    conversation_history: Optional[str] = None,
+) -> str:
+    """Enriches follow-up queries with the previous user topic so RAG stays on context."""
+    clean = (query or "").strip()
+    has_hist = bool(conversation_turns or (conversation_history and conversation_history.strip()))
+    if not is_followup_message(clean, has_history=has_hist):
+        return clean
+
+    prior_user_text = ""
+    if conversation_turns:
+        for turn in reversed(conversation_turns):
+            if str(turn.get("role") or "").lower() == "user":
+                cand = str(turn.get("content") or "").strip()
+                if cand and not is_conversational_message(cand) and not is_followup_message(cand, has_history=True):
+                    prior_user_text = cand
+                    break
+        if not prior_user_text:
+            for turn in reversed(conversation_turns):
+                if str(turn.get("role") or "").lower() == "user":
+                    cand = str(turn.get("content") or "").strip()
+                    if cand and not is_conversational_message(cand):
+                        prior_user_text = cand
+                        break
+    elif conversation_history:
+        student_lines = re.findall(r"(?im)^Student:\s*(.+)$", conversation_history)
+        for cand in reversed(student_lines):
+            if cand.strip() and not is_conversational_message(cand):
+                prior_user_text = cand.strip()
+                break
+
+    if not prior_user_text:
+        return clean
+    return f"{prior_user_text[:220]} — follow-up: {clean}"
+
+
 def should_use_web_research(
     query: str,
     relevant_chunks: Optional[List[Dict[str, Any]]] = None,
     has_attachments: bool = False,
     syllabus_context: Optional[str] = None,
+    has_history: bool = False,
 ) -> bool:
     """Determines automatically when the AI Tutor should search live web sources.
 
     Triggers when the question needs current information, external research,
-    or knowledge beyond uploaded course material, while skipping greetings and
-    pure local attachment/workspace-only questions.
+    or knowledge beyond uploaded course material, while skipping greetings,
+    referential conversation follow-ups, and pure local attachment/workspace-only questions.
     """
     clean = (query or "").strip()
     if not clean or is_conversational_message(clean):
@@ -170,6 +305,17 @@ def should_use_web_research(
 
     if _WORKSPACE_ONLY_RE.search(clean):
         return False
+
+    # Do not run blind web searches on follow-ups or standard coding/algorithm prompts when history exists
+    if has_history:
+        if is_followup_message(clean, has_history=True):
+            return False
+        words = re.findall(r"[a-zA-Z0-9_+#]+", clean.lower())
+        non_generic = [w for w in words if w not in _GENERIC_CODE_WORDS and len(w) >= 3]
+        if len(non_generic) < 2:
+            return False
+        if _NEW_TOPIC_CS_RE.search(clean):
+            return False
 
     if has_attachments and len(clean.split()) <= 16:
         return False
@@ -260,6 +406,7 @@ def _call_llm(
     preferred: Optional[str] = None,
     enable_web_search: bool = False,
     web_sources_out: Optional[List[Dict[str, Any]]] = None,
+    conversation_turns: Optional[List[Dict[str, str]]] = None,
 ) -> tuple[str, str]:
     """
     Calls the configured AI provider respecting optional user preference with automatic fallback.
@@ -272,6 +419,8 @@ def _call_llm(
         extra["media_parts"] = media_parts
     if preferred is not None:
         extra["preferred"] = preferred
+    if conversation_turns:
+        extra["conversation_turns"] = conversation_turns
     if enable_web_search:
         extra["enable_web_search"] = True
         if web_sources_out is not None:
@@ -280,6 +429,7 @@ def _call_llm(
     text, provider_name, model_name, _is_fb = manager.generate_text_with_resilience(
         prompt=prompt,
         system_instruction=system_instruction,
+        max_tokens=3000,
         **extra,
     )
     if provider_name == "Offline":
@@ -293,8 +443,19 @@ def _call_llm(
 
 _BASE_SYSTEM = (
     "You are an AI Academic Tutor helping a university student understand their course material. "
-    "Be accurate, educational, and honest. "
-    "Never fabricate information. "
+    "Be accurate, educational, and honest. Never fabricate information.\n"
+    "MANDATORY TUTOR RULES:\n"
+    "1. Always consider previous messages in the conversation before answering.\n"
+    "2. Understand follow-up questions using the context of previous user and assistant messages.\n"
+    "3. Never treat every user message as an isolated query.\n"
+    "4. If the student asks 'explain this', 'explain that', or similar, identify the exact relevant concept/code from the conversation.\n"
+    "5. Maintain the current topic unless the student explicitly changes it.\n"
+    "6. Explain concepts clearly step by step.\n"
+    "7. Provide correct algorithms and pseudocode (verify loop bounds, edge cases, and base cases carefully).\n"
+    "8. Never provide unrelated answers — if you are unsure what the student means, ask rather than guessing a different topic.\n"
+    "9. If essential information is missing (e.g., unclear problem constraints or missing code snippet), ask a concise clarifying question.\n"
+    "10. For programming requests, detect the requested language; if none is specified, reuse the language established earlier in the conversation (or default cleanly / briefly ask if ambiguous). "
+    "When full code is requested, include the COMPLETE, runnable implementation (never truncated snippets or '// ... rest of code' placeholders) and explain the key logic briefly.\n"
     "Use clean Markdown formatting: use headings with a space (e.g. '### Topic'), never wrap headings in bold (**), "
     "and write simple math/arrows with clean Unicode symbols (e.g. A → B, X → Y, ≤, ≥, ≠) or valid LaTeX ($...$ / $$...$$) for complex equations. "
     "Write smooth textbook-style prose WITHOUT inserting inline source labels such as (Source 1), (Source 2), [Source 1], or document/chunk IDs."
@@ -406,11 +567,12 @@ def _build_web_research_prompt(
         f"{_BASE_SYSTEM}\n\n"
         f"Answer style: {mode_instruction}\n\n"
         "REAL-TIME WEB RESEARCH & SYNTHESIS RULES:\n"
-        "1. First check whether each retrieved WEB RESEARCH SOURCE is actually relevant to the student's exact question.\n"
-        "2. If a retrieved source is off-topic or discusses a different concept (e.g., an unrelated Wikipedia article), IGNORE it completely — do NOT summarize it, do NOT cite it, and do NOT say 'the provided materials do not state...'. Answer directly and accurately from your own knowledge.\n"
-        "3. When retrieved sources ARE directly relevant, synthesize a clear, accurate answer and include clickable Markdown links to those URLs, e.g. [Python Docs](https://docs.python.org/...).\n"
-        "4. Never fabricate URLs, statistics, or citations not present in retrieved sources or verified search results.\n"
-        "5. Do NOT use placeholder labels like (Source 1) or [Source 2]; keep structured Markdown headings (space after ###)."
+        "1. First check whether each retrieved WEB RESEARCH SOURCE is actually relevant to the student's exact question and active conversation.\n"
+        "2. If a retrieved source is off-topic or discusses a different concept (e.g., an unrelated Wikipedia article or random coding quiz), IGNORE it completely — do NOT summarize it, do NOT cite it, and NEVER answer a question printed inside a web snippet instead of the student's actual question.\n"
+        "3. Conversation history ALWAYS takes priority over web snippets whenever the student refers to an earlier topic or code.\n"
+        "4. When retrieved sources ARE directly relevant, synthesize a clear, accurate answer and include clickable Markdown links to those URLs, e.g. [Python Docs](https://docs.python.org/...).\n"
+        "5. Never fabricate URLs, statistics, or citations not present in retrieved sources or verified search results.\n"
+        "6. Do NOT use placeholder labels like (Source 1) or [Source 2]; keep structured Markdown headings (space after ###)."
     )
     sections: List[str] = []
     if syllabus_context:
@@ -497,6 +659,8 @@ def get_tutor_response(
     db_docs: Optional[Dict[int, Any]] = None,
     user_id: Optional[int] = None,
     conversation_history: Optional[str] = None,
+    conversation_turns: Optional[List[Dict[str, str]]] = None,
+    student_memory: Optional[str] = None,
     db: Optional[Any] = None,
     syllabus_context: Optional[str] = None,
     attached_context: Optional[str] = None,
@@ -506,7 +670,7 @@ def get_tutor_response(
 ) -> TutorResponse:
     """
     Main entry point: retrieves relevant chunks then calls the LLM to generate an answer.
-    Supports optional chat attachments (extracted document context + multimodal images/PDFs).
+    Supports structured multi-turn conversation memory, persistent student memory, and attachments.
     """
     has_attachments = bool((attached_context and attached_context.strip()) or media_parts)
     if (not query or not query.strip()) and not has_attachments:
@@ -526,26 +690,33 @@ def get_tutor_response(
     # Reload environment to catch any recent changes to .env or environment variables
     settings.reload()
 
+    has_history = bool(conversation_turns or (conversation_history and conversation_history.strip()))
+    is_followup = is_followup_message(query, has_history=has_history)
     is_greeting = is_conversational_message(query) and not has_attachments
+    retrieval_query = build_retrieval_query(
+        query,
+        conversation_turns=conversation_turns,
+        conversation_history=conversation_history,
+    )
 
-    # 1. Retrieve relevant chunks (skip RAG for conversational greetings)
+    # 1. Retrieve relevant chunks (skip RAG for conversational greetings; enrich query on follow-ups)
     if is_greeting:
         relevant_chunks: List[Dict[str, Any]] = []
     else:
         retrieval: RetrievalResult = retrieve_chunks(
-            query=query,
+            query=retrieval_query,
             top_k=top_k,
             subject_id=subject_id,
             unit_number=unit_number,
             user_id=user_id,
             db=db,
         )
-        relevant_chunks = filter_relevant_chunks(query, retrieval.chunks)
+        relevant_chunks = filter_relevant_chunks(retrieval_query, retrieval.chunks)
 
     has_material = len(relevant_chunks) > 0 or bool(attached_context and attached_context.strip())
     top_score = 1.0 if (attached_context and attached_context.strip()) else (relevant_chunks[0].get("score", 0.0) if relevant_chunks else 0.0)
 
-    # 1B. Automatic Real-Time Web Research when current/external/multi-source knowledge is needed
+    # 1B. Automatic Real-Time Web Research (skipped on conversational follow-ups unless explicitly requested)
     needs_web = (
         not is_greeting
         and should_use_web_research(
@@ -553,6 +724,7 @@ def get_tutor_response(
             relevant_chunks=relevant_chunks,
             has_attachments=has_attachments,
             syllabus_context=syllabus_context,
+            has_history=has_history,
         )
     )
     web_res: Dict[str, Any] = {"sources": [], "context_block": ""}
@@ -676,7 +848,14 @@ def get_tutor_response(
             "\n\nThe student attached image(s) or scanned document(s) to this message. "
             "Examine every visual detail carefully alongside any text or web context and answer directly."
         )
-    if conversation_history:
+    if student_memory and student_memory.strip():
+        system += f"\n\nSTUDENT LEARNING PREFERENCES & SAVED MEMORY:\n{student_memory.strip()}"
+    if is_followup:
+        system += (
+            "\n\nFOLLOW-UP DETECTED: The student's latest message appears to follow up on the previous conversation turns. "
+            "Directly address, correct, refine, or continue the exact topic/code from the prior turn(s) — verify edge cases and explain fixes clearly."
+        )
+    if conversation_history and not conversation_turns:
         user = f"RECENT CONVERSATION HISTORY:\n{conversation_history}\n\n{user}"
 
     gemini_web_sources: List[Dict[str, Any]] = []
@@ -688,6 +867,7 @@ def get_tutor_response(
             preferred=preferred,
             enable_web_search=needs_web,
             web_sources_out=gemini_web_sources if needs_web else None,
+            conversation_turns=conversation_turns,
         )
         final_sources = merge_citation_sources(combined_sources, gemini_web_sources)
         return TutorResponse(

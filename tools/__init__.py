@@ -12,6 +12,7 @@ from tools.quiz_generator import QuizGeneratorTool
 from tools.report_generator import ReportGeneratorTool
 from tools.task_manager import TaskManagerTool
 from tools.academic_tools import ACADEMIC_TOOLS
+from tools.utility_tools import UTILITY_TOOLS
 
 
 def register_default_tools() -> ToolRegistry:
@@ -26,6 +27,8 @@ def register_default_tools() -> ToolRegistry:
     registry.register(ReportGeneratorTool())
     registry.register(TaskManagerTool())
     for tool in ACADEMIC_TOOLS:
+        registry.register(tool)
+    for tool in UTILITY_TOOLS:
         registry.register(tool)
     return registry
 

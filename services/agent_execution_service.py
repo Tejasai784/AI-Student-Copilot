@@ -72,6 +72,12 @@ WRITE_TOOL_NAMES = {
     "create_reminders",
     "update_goal_progress",
     "mark_study_session_completed",
+    "start_code_battle",
+    "save_code_program",
+    "add_calendar_event",
+    "delete_calendar_event",
+    "add_timetable_slot",
+    "delete_timetable_slot",
 }
 
 MAX_AGENT_STEPS = 8
@@ -93,10 +99,60 @@ _ACTION_KW_RE = re.compile(
     r"\b(mark\s+.*completed?|complete\s+session|add\s+reminder|create\s+task|update\s+goal)\b",
     re.I,
 )
+_UTILITY_KW_RE = re.compile(
+    r"\b("
+    r"code\s*battle|leaderboard|battle\s+history|start\s+(?:a\s+)?(?:coding\s+)?(?:battle|contest)|"
+    r"saved\s+programs?|my\s+programs?|save\s+(?:this|that|it|my|the)?\s*code\s+(?:to|in|into)\s+(?:my\s+)?(?:code\s+)?ide|"
+    r"save\s+(?:this|that|it)\s+to\s+(?:my\s+)?code\s*ide|"
+    r"run\s+(?:this|that|my)?\s*(?:code|program|sql)\s+(?:in|on|using)\s+(?:the\s+)?(?:code\s+)?ide|"
+    r"add\s+(?:an?\s+)?(?:calendar\s+event|event\s+to\s+(?:my\s+)?calendar|exam\s+to\s+(?:my\s+)?calendar|holiday\s+to\s+(?:my\s+)?calendar)|"
+    r"delete\s+(?:the\s+)?calendar\s+event|remove\s+(?:the\s+)?calendar\s+event|"
+    r"add\s+(?:a\s+)?(?:class|period|slot)\s+to\s+(?:my\s+)?timetable|"
+    r"delete\s+(?:a\s+)?timetable\s+slot|remove\s+(?:a\s+)?timetable\s+slot|"
+    r"(?:list|show)\s+(?:my\s+)?(?:uploaded\s+)?(?:materials?|pdfs?|documents?|study\s+materials?)|"
+    r"scientific\s+calculator|matrix\s+(?:determinant|inverse|multiply|transpose|add)|"
+    r"solve\s+quadratic|quadratic\s+roots?|convert\s+(?:\d+|[0-9a-f]+)\s+(?:from\s+)?(?:dec|decimal|bin|binary|oct|octal|hex|hexadecimal)\s+to\s+(?:dec|decimal|bin|binary|oct|octal|hex|hexadecimal)"
+    r")\b",
+    re.I,
+)
 _PURE_GREETING_RE = re.compile(
     r"^\s*(hi|hello|hey|good\s+(morning|afternoon|evening)|thanks|thank\s+you)[!.\s]*$",
     re.I,
 )
+
+
+def _infer_utilities_from_tools(tool_names: List[str], existing: Optional[List[str]] = None) -> List[str]:
+    out = list(existing or [])
+    mapping = {
+        "get_code_battle_catalog": "Code Battle",
+        "start_code_battle": "Code Battle",
+        "get_code_battle_history": "Code Battle",
+        "get_code_battle_leaderboard": "Code Battle",
+        "list_saved_programs": "Code IDE",
+        "save_code_program": "Code IDE",
+        "run_code_ide": "Code IDE",
+        "get_calendar_events": "Academic Calendar",
+        "add_calendar_event": "Academic Calendar",
+        "delete_calendar_event": "Academic Calendar",
+        "add_timetable_slot": "Academic Calendar",
+        "delete_timetable_slot": "Academic Calendar",
+        "get_existing_timetable": "Academic Calendar",
+        "scientific_calculator": "Scientific Calculator",
+        "list_study_materials": "Course Materials",
+        "create_study_plan": "Study Planner",
+        "create_study_sessions": "Study Planner",
+        "update_study_session": "Study Planner",
+        "reschedule_missed_sessions": "Study Planner",
+        "create_tasks": "Tasks",
+        "update_tasks": "Tasks",
+        "update_goal_progress": "Goals",
+        "create_reminders": "Reminders",
+    }
+    for name in tool_names:
+        label = mapping.get(name)
+        if label and label not in out:
+            out.append(label)
+    return out
 
 
 def should_use_agent_workflow(query: str) -> bool:
@@ -109,11 +165,12 @@ def should_use_agent_workflow(query: str) -> bool:
         or _RESCHEDULE_KW_RE.search(q)
         or _PROGRESS_KW_RE.search(q)
         or _ACTION_KW_RE.search(q)
+        or _UTILITY_KW_RE.search(q)
     ):
         return True
-    # Also trigger when asking specifically about the student's own calendar, timetable, exams, tasks, or reminders
+    # Also trigger when asking specifically about the student's own calendar, timetable, exams, tasks, reminders, or materials
     personal_re = re.compile(
-        r"\b(my\s+(schedule|timetable|calendar|exams?|tasks?|reminders?|subjects?|syllabus|goals?|weaknesses?))\b",
+        r"\b(my\s+(schedule|timetable|calendar|exams?|tasks?|reminders?|subjects?|syllabus|goals?|weaknesses?|materials?|saved\s+programs?|code\s+battle|battles?|leaderboard))\b",
         re.I,
     )
     return bool(personal_re.search(q))
@@ -536,6 +593,12 @@ def _verify_execution_results(db: Session, *, user_id: int, succeeded: List[Dict
         elif t_name == "create_reminders":
             rems = list_user_reminders(db, user_id=user_id, limit=200)
             verified_records["reminders"] = {"verified": len(rems) >= res.get("reminders_created", 0), "count": len(rems)}
+        elif t_name == "start_code_battle":
+            verified_records["code_battle"] = {"verified": bool(res.get("attempt_id")), "attempt_id": res.get("attempt_id"), "links": {"code_battle": "/code_battle"}}
+        elif t_name == "save_code_program":
+            verified_records["code_ide"] = {"verified": bool(res.get("program_id")), "program_id": res.get("program_id"), "links": {"code_ide": "/code_ide"}}
+        elif t_name in {"add_calendar_event", "delete_calendar_event", "add_timetable_slot", "delete_timetable_slot"}:
+            verified_records["calendar"] = {"verified": bool(res.get("ok")), "links": {"calendar": "/calendar"}}
 
     return {"verified": verified, "records": verified_records}
 
@@ -552,6 +615,7 @@ def run_agent_3_workflow(
     on_event: EventCallback = None,
     media_parts: Optional[List[Dict[str, Any]]] = None,
     attachment_text: str = "",
+    conversation_turns: Optional[List[Dict[str, str]]] = None,
 ) -> Dict[str, Any]:
     """
     Runs the Autonomous Study Agent 3.0 workflow with real tool calls, validation,
@@ -624,14 +688,25 @@ def run_agent_3_workflow(
             "and plan conflict-free academic actions. NEVER invent timetable entries, completed hours, or exam records. "
             "For creating a multi-day study timetable/plan, call `generate_study_plan` first to validate exact hours and conflicts, "
             "then call `create_study_plan` to stage it for student approval. "
-            "For missed sessions, call `reschedule_missed_sessions` with `apply_changes=False` (or `True` to stage the update).\n\n"
+            "For missed sessions, call `reschedule_missed_sessions` with `apply_changes=False` (or `True` to stage the update). "
+            "You also control Code Battle (`get_code_battle_catalog`, `start_code_battle`, `get_code_battle_history`, `get_code_battle_leaderboard`), "
+            "Code IDE (`list_saved_programs`, `save_code_program`, `run_code_ide`), "
+            "Academic Calendar & Timetable (`get_calendar_events`, `add_calendar_event`, `delete_calendar_event`, `add_timetable_slot`, `delete_timetable_slot`), "
+            "Scientific Calculator (`scientific_calculator`), and Course Materials (`list_study_materials`). "
+            "If the student refers to previous code in the conversation (e.g., 'save this code to my Code IDE'), extract the exact code from the conversation history.\n\n"
             f"VERIFIED STUDENT CONTEXT SUMMARY:\n{json.dumps({k: v for k, v in context_bundle.items() if k != 'rag_excerpts'}, default=str)}"
         )
         user_msg = query
         if attachment_text:
             user_msg += f"\n\nATTACHED STUDY DOCUMENT:\n{attachment_text[:4500]}"
 
-        messages: List[Dict[str, Any]] = [{"role": "user", "content": user_msg, "media_parts": media_parts}]
+        messages: List[Dict[str, Any]] = []
+        for turn_item in (conversation_turns or [])[-8:]:
+            t_role = "assistant" if str(turn_item.get("role") or "").lower() in ("assistant", "model") else "user"
+            t_content = str(turn_item.get("content") or "").strip()
+            if t_content:
+                messages.append({"role": t_role, "content": t_content})
+        messages.append({"role": "user", "content": user_msg, "media_parts": media_parts})
         tool_decls = registry.get_tool_declarations(
             categories=["read", "planning", "execution", "adaptive"],
             include_write=True,
@@ -839,6 +914,10 @@ def run_agent_3_workflow(
         else:
             summary_str = f"Execute {len(staged_actions)} workspace update(s): {', '.join(a['tool'] for a in staged_actions)}"
 
+        affected_utilities = _infer_utilities_from_tools(
+            [tc.get("tool", "") for tc in executed_tool_logs] + [a.get("tool", "") for a in staged_actions],
+            existing=affected_utilities,
+        )
         approval = create_action_approval(
             db,
             user_id=user_id,
@@ -874,6 +953,7 @@ def run_agent_3_workflow(
                 "approval_required": False,
                 "approval_id": approval.id,
                 "approval_status": approval.status,
+                "affected_utilities": _safe_loads(approval.affected_utilities_json, []),
                 "approval_preview": staged_preview,
                 "verification": exec_res.get("verification"),
                 "citations": context_bundle.get("rag_excerpts", []),
@@ -917,6 +997,7 @@ def run_agent_3_workflow(
         }
 
     # Read-only completion
+    read_utilities = _infer_utilities_from_tools([tc.get("tool", "") for tc in executed_tool_logs], existing=affected_utilities)
     record_agent_state(db, run, "SYNTHESIZING", note="Synthesizing verified response.")
     final_answer = llm_text_response or "Reviewed your study context and tools. Let me know what action you would like to take next."
     record_agent_state(db, run, "COMPLETED", note="Agent run completed.")
@@ -933,6 +1014,7 @@ def run_agent_3_workflow(
         "tool_calls": executed_tool_logs,
         "approval_required": False,
         "approval_id": None,
+        "affected_utilities": read_utilities,
         "approval_preview": staged_preview or None,
         "citations": context_bundle.get("rag_excerpts", []),
     }
@@ -1013,12 +1095,7 @@ def _stage_write_tool_call(
 
     # Other write tools: stage directly with exact validated arguments
     staged_actions.append({"tool": tool_name, "arguments": dict(args)})
-    if "session" in tool_name:
-        affected_utilities.append("Study Planner")
-    if "task" in tool_name or "goal" in tool_name:
-        affected_utilities.extend(["Tasks", "Goals"])
-    if "reminder" in tool_name:
-        affected_utilities.append("Reminders")
+    affected_utilities[:] = _infer_utilities_from_tools([tool_name], existing=affected_utilities)
     staged_preview.setdefault("staged_tools", []).append({"tool": tool_name, "arguments": args})
     return {
         "ok": True,

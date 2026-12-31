@@ -328,6 +328,7 @@ class AgentOrchestrator:
         on_event: Optional[Any] = None,
         media_parts: Optional[List[Dict[str, Any]]] = None,
         attachment_text: str = "",
+        conversation_turns: Optional[List[Dict[str, str]]] = None,
     ) -> OrchestratorResult:
         """Executes Autonomous AI Study Agent 3.0 lifecycle & hybrid approval engine."""
         from services.agent_execution_service import run_agent_3_workflow
@@ -343,6 +344,7 @@ class AgentOrchestrator:
             on_event=on_event,
             media_parts=media_parts,
             attachment_text=attachment_text,
+            conversation_turns=conversation_turns,
         )
         return OrchestratorResult(
             query=query,
@@ -355,6 +357,7 @@ class AgentOrchestrator:
             approval_required=bool(out.get("approval_required")),
             approval_id=out.get("approval_id"),
             approval_preview=out.get("approval_preview"),
+            affected_utilities=out.get("affected_utilities") or [],
             verification=out.get("verification"),
             tool_calls=out.get("tool_calls") or [],
             model_used=out.get("model"),

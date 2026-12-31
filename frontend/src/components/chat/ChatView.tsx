@@ -151,6 +151,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
   const [lightboxImage, setLightboxImage] = useState<{ url: string; title: string } | null>(null);
 
   const abortControllerRef = useRef<AbortController | null>(null);
+  const activeConvIdRef = useRef<number | null>(null);
   const messagesEndRef = useRef<HTMLDivElement>(null);
   const sendFnRef = useRef<(overrideText?: string) => void>(() => {});
   const autoSpeakRef = useRef(false);
@@ -199,11 +200,15 @@ export const ChatView: React.FC<ChatViewProps> = ({
     api.getSubjects().then(setSubjects).catch(() => []);
   }, []);
 
-  const loadConversations = async () => {
+  useEffect(() => {
+    activeConvIdRef.current = activeConvId;
+  }, [activeConvId]);
+
+  const loadConversations = async (skipAutoSelect = false) => {
     try {
       const list = await api.getConversations();
       setConversations(list);
-      if (list.length > 0 && !activeConvId) {
+      if (!skipAutoSelect && list.length > 0 && !activeConvIdRef.current) {
         selectConversation(list[0].id);
       }
     } catch {
@@ -212,6 +217,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
   };
 
   const selectConversation = async (id: number) => {
+    activeConvIdRef.current = id;
     setActiveConvId(id);
     try {
       const history = await api.getMessages(id);
@@ -229,6 +235,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
     try {
       const newConv = await api.createConversation('New Academic Chat', selectedSubjectId);
       setConversations((prev) => [newConv, ...prev]);
+      activeConvIdRef.current = newConv.id;
       setActiveConvId(newConv.id);
       setMessages([]);
       setStreamTokens('');
@@ -474,9 +481,10 @@ export const ChatView: React.FC<ChatViewProps> = ({
     }
 
     // Create optimistic user message
+    const currentConvId = activeConvIdRef.current ?? activeConvId ?? undefined;
     const tempUserMsg: Message = {
       id: Date.now(),
-      conversation_id: activeConvId || 0,
+      conversation_id: currentConvId || 0,
       role: 'user',
       content: q,
       attachments: sentAttachments,
@@ -498,7 +506,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
           question: q,
           subjectId: selectedSubjectId,
           style: style,
-          conversationId: activeConvId || undefined,
+          conversationId: currentConvId,
           attachmentIds: attachmentIds,
         },
         {
@@ -542,9 +550,12 @@ export const ChatView: React.FC<ChatViewProps> = ({
             }
           },
           onDone: (info) => {
-            if (!activeConvId) {
+            if (!activeConvIdRef.current && info.conversationId) {
+              activeConvIdRef.current = info.conversationId;
               setActiveConvId(info.conversationId);
-              loadConversations();
+              void loadConversations(true);
+            } else {
+              void loadConversations(true);
             }
             const msgId = info.messageId || Date.now();
             // Add permanent assistant message
@@ -582,12 +593,13 @@ export const ChatView: React.FC<ChatViewProps> = ({
                 question: q,
                 subject_id: selectedSubjectId,
                 style: style,
-                conversation_id: activeConvId || undefined,
+                conversation_id: activeConvIdRef.current ?? activeConvId ?? undefined,
                 attachment_ids: attachmentIds,
               });
-              if (!activeConvId) {
+              if (!activeConvIdRef.current && directResp.conversation_id) {
+                activeConvIdRef.current = directResp.conversation_id;
                 setActiveConvId(directResp.conversation_id);
-                loadConversations();
+                void loadConversations(true);
               }
               const msgId = Date.now();
               const assistantMsg: Message = {

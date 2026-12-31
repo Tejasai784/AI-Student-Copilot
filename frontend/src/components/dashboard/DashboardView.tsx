@@ -44,6 +44,7 @@ import {
   WeakTopic,
 } from '../../types';
 import { useGsapReveal } from '../../hooks/useGsapReveal';
+import { SplitFlapClock } from './SplitFlapClock';
 import { AnimatedNumber, ProgressRing } from '../ui/Primitives';
 import { Badge } from '../ui/badge';
 import { Button } from '../ui/button';
@@ -230,9 +231,9 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
       {/* 1. Header Strip */}
       <div
         data-gsap="hero"
-        className="flex flex-col md:flex-row md:items-end justify-between gap-3 pb-1"
+        className="flex flex-col md:flex-row md:items-start justify-between gap-4 pb-1"
       >
-        <div>
+        <div className="min-w-0 flex-1">
           <p className="text-[11px] font-mono uppercase tracking-[0.14em] text-focus font-medium mb-1">
             Academic Command Center
           </p>
@@ -290,26 +291,29 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
           </p>
         </div>
 
-        <div className="flex flex-wrap items-center gap-2">
-          <Badge variant="warning" className="py-1">
-            <span className="h-1.5 w-1.5 rounded-full bg-spark" />
-            <Flame size={12} />
-            <span>
-              Accuracy{' '}
-              <AnimatedNumber
-                value={quizAccuracy}
-                decimals={1}
-                suffix="%"
-                className="font-mono font-semibold"
+        <div className="flex flex-col items-start md:items-end md:justify-between gap-2.5 flex-shrink-0 md:self-stretch">
+          <SplitFlapClock />
+          <div className="flex flex-wrap items-center gap-2">
+            <Badge variant="warning" className="py-1">
+              <span className="h-1.5 w-1.5 rounded-full bg-spark" />
+              <Flame size={12} />
+              <span>
+                Accuracy{' '}
+                <AnimatedNumber
+                  value={quizAccuracy}
+                  decimals={1}
+                  suffix="%"
+                  className="font-mono font-semibold"
+                />
+              </span>
+            </Badge>
+            <Badge variant="default" className="py-1 font-mono">
+              <span
+                className={`h-1.5 w-1.5 rounded-full bg-focus ${!loading ? 'animate-pulse' : ''}`}
               />
-            </span>
-          </Badge>
-          <Badge variant="default" className="py-1 font-mono">
-            <span
-              className={`h-1.5 w-1.5 rounded-full bg-focus ${!loading ? 'animate-pulse' : ''}`}
-            />
-            {totalAttempts} Quiz Runs
-          </Badge>
+              {totalAttempts} Quiz Runs
+            </Badge>
+          </div>
         </div>
       </div>
 

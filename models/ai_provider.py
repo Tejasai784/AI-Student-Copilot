@@ -396,6 +396,40 @@ class GeminiProvider(BaseAIProvider):
             logger.warning(f"Gemini connection verification failed: {sanitized}")
             return False, f"FAILED: {sanitized}"
 
+    @staticmethod
+    def _build_gemini_contents(
+        prompt: str,
+        types_mod: Any,
+        media_parts: Optional[List[Dict[str, Any]]] = None,
+        conversation_turns: Optional[List[Dict[str, str]]] = None,
+    ) -> Any:
+        final_parts: List[Any] = [types_mod.Part.from_text(text=prompt)]
+        if media_parts:
+            for mp in media_parts:
+                if mp.get("data") and mp.get("mime_type"):
+                    final_parts.append(types_mod.Part.from_bytes(data=mp["data"], mime_type=mp["mime_type"]))
+
+        if not conversation_turns:
+            if not media_parts:
+                return prompt
+            return [prompt] + [
+                types_mod.Part.from_bytes(data=mp["data"], mime_type=mp["mime_type"])
+                for mp in media_parts
+                if mp.get("data") and mp.get("mime_type")
+            ]
+
+        contents_list: List[Any] = []
+        for turn in conversation_turns:
+            text_val = str(turn.get("content") or "").strip()
+            if not text_val:
+                continue
+            role = "model" if str(turn.get("role") or "").lower() in ("assistant", "model") else "user"
+            contents_list.append(
+                types_mod.Content(role=role, parts=[types_mod.Part.from_text(text=text_val)])
+            )
+        contents_list.append(types_mod.Content(role="user", parts=final_parts))
+        return contents_list
+
     def generate_text(
         self,
         prompt: str,
@@ -405,19 +439,19 @@ class GeminiProvider(BaseAIProvider):
         media_parts: Optional[List[Dict[str, Any]]] = None,
         enable_web_search: bool = False,
         grounding_sources_out: Optional[List[Dict[str, Any]]] = None,
+        conversation_turns: Optional[List[Dict[str, str]]] = None,
     ) -> str:
         if not self.is_available():
             raise RuntimeError("Gemini API key is not configured.")
         from google import genai
         from google.genai import types
 
-        contents: Any = prompt
-        if media_parts:
-            contents = [prompt] + [
-                types.Part.from_bytes(data=mp["data"], mime_type=mp["mime_type"])
-                for mp in media_parts
-                if mp.get("data") and mp.get("mime_type")
-            ]
+        contents: Any = self._build_gemini_contents(
+            prompt,
+            types,
+            media_parts=media_parts,
+            conversation_turns=conversation_turns,
+        )
 
         # Chain: primary model followed by configured fallback models (cooldown-aware)
         raw_models = [self.model]
@@ -690,20 +724,20 @@ class GeminiProvider(BaseAIProvider):
         media_parts: Optional[List[Dict[str, Any]]] = None,
         enable_web_search: bool = False,
         on_web_sources: Optional[Any] = None,
+        conversation_turns: Optional[List[Dict[str, str]]] = None,
     ) -> Generator[str, None, None]:
-        """Streams completion tokens (with optional multimodal parts & Google Search grounding)."""
+        """Streams completion tokens (with optional multimodal parts, multi-turn history & Google Search grounding)."""
         if not self.is_available():
             raise RuntimeError("Gemini API key is not configured.")
         from google import genai
         from google.genai import types
 
-        contents: Any = prompt
-        if media_parts:
-            contents = [prompt] + [
-                types.Part.from_bytes(data=mp["data"], mime_type=mp["mime_type"])
-                for mp in media_parts
-                if mp.get("data") and mp.get("mime_type")
-            ]
+        contents: Any = self._build_gemini_contents(
+            prompt,
+            types,
+            media_parts=media_parts,
+            conversation_turns=conversation_turns,
+        )
 
         raw_models = [self.model]
         for fb_model in self.fallback_models:
@@ -768,24 +802,18 @@ class GeminiProvider(BaseAIProvider):
 
         # If streaming failed completely, fallback to non-streaming text generator
         fb_sources: List[Dict[str, Any]] = []
-        full_text = (
-            self.generate_text(
-                prompt,
-                system_instruction,
-                temperature,
-                max_tokens,
-                media_parts=media_parts,
-                enable_web_search=enable_web_search,
-                grounding_sources_out=fb_sources,
-            )
-            if enable_web_search
-            else self.generate_text(
-                prompt,
-                system_instruction,
-                temperature,
-                max_tokens,
-                media_parts=media_parts,
-            )
+        fb_kwargs: Dict[str, Any] = {"media_parts": media_parts}
+        if conversation_turns:
+            fb_kwargs["conversation_turns"] = conversation_turns
+        if enable_web_search:
+            fb_kwargs["enable_web_search"] = True
+            fb_kwargs["grounding_sources_out"] = fb_sources
+        full_text = self.generate_text(
+            prompt,
+            system_instruction,
+            temperature,
+            max_tokens,
+            **fb_kwargs,
         )
         if fb_sources and on_web_sources is not None:
             on_web_sources(fb_sources)
@@ -848,6 +876,25 @@ class OpenAIProvider(BaseAIProvider):
             })
         return content
 
+    @staticmethod
+    def _build_chat_messages(
+        prompt: str,
+        system_instruction: str = "",
+        media_parts: Optional[List[Dict[str, Any]]] = None,
+        conversation_turns: Optional[List[Dict[str, str]]] = None,
+    ) -> List[Dict[str, Any]]:
+        messages: List[Dict[str, Any]] = []
+        if system_instruction:
+            messages.append({"role": "system", "content": system_instruction})
+        for turn in (conversation_turns or []):
+            text_val = str(turn.get("content") or "").strip()
+            if not text_val:
+                continue
+            role = "assistant" if str(turn.get("role") or "").lower() in ("assistant", "model") else "user"
+            messages.append({"role": role, "content": text_val})
+        messages.append({"role": "user", "content": OpenAIProvider._build_user_content(prompt, media_parts)})
+        return messages
+
     def generate_text(
         self,
         prompt: str,
@@ -855,15 +902,18 @@ class OpenAIProvider(BaseAIProvider):
         temperature: float = 0.3,
         max_tokens: int = 2000,
         media_parts: Optional[List[Dict[str, Any]]] = None,
+        conversation_turns: Optional[List[Dict[str, str]]] = None,
     ) -> str:
         if not self.is_available():
             raise RuntimeError("OpenAI API key is not configured.")
 
         client = get_pooled_openai_client(self.api_key, timeout=60.0)
-        messages = []
-        if system_instruction:
-            messages.append({"role": "system", "content": system_instruction})
-        messages.append({"role": "user", "content": self._build_user_content(prompt, media_parts)})
+        messages = self._build_chat_messages(
+            prompt,
+            system_instruction=system_instruction,
+            media_parts=media_parts,
+            conversation_turns=conversation_turns,
+        )
 
         resp = client.chat.completions.create(
             model=self.model,
@@ -880,15 +930,18 @@ class OpenAIProvider(BaseAIProvider):
         temperature: float = 0.3,
         max_tokens: int = 2000,
         media_parts: Optional[List[Dict[str, Any]]] = None,
+        conversation_turns: Optional[List[Dict[str, str]]] = None,
     ) -> Generator[str, None, None]:
         if not self.is_available():
             raise RuntimeError("OpenAI API key is not configured.")
 
         client = get_pooled_openai_client(self.api_key, timeout=60.0)
-        messages = []
-        if system_instruction:
-            messages.append({"role": "system", "content": system_instruction})
-        messages.append({"role": "user", "content": self._build_user_content(prompt, media_parts)})
+        messages = self._build_chat_messages(
+            prompt,
+            system_instruction=system_instruction,
+            media_parts=media_parts,
+            conversation_turns=conversation_turns,
+        )
 
         stream = client.chat.completions.create(
             model=self.model,
@@ -1100,14 +1153,17 @@ class GrokProvider(BaseAIProvider):
         temperature: float = 0.3,
         max_tokens: int = 2000,
         media_parts: Optional[List[Dict[str, Any]]] = None,
+        conversation_turns: Optional[List[Dict[str, str]]] = None,
     ) -> str:
         if not self.is_available():
             raise RuntimeError("Grok API key is not configured.")
         client = get_pooled_openai_client(self.api_key, timeout=60.0, base_url=self.base_url)
-        messages = []
-        if system_instruction:
-            messages.append({"role": "system", "content": system_instruction})
-        messages.append({"role": "user", "content": self._build_user_content(prompt, media_parts)})
+        messages = OpenAIProvider._build_chat_messages(
+            prompt,
+            system_instruction=system_instruction,
+            media_parts=media_parts,
+            conversation_turns=conversation_turns,
+        )
         resp = client.chat.completions.create(
             model=self.model,
             messages=messages,
@@ -1123,14 +1179,17 @@ class GrokProvider(BaseAIProvider):
         temperature: float = 0.3,
         max_tokens: int = 2000,
         media_parts: Optional[List[Dict[str, Any]]] = None,
+        conversation_turns: Optional[List[Dict[str, str]]] = None,
     ) -> Generator[str, None, None]:
         if not self.is_available():
             raise RuntimeError("Grok API key is not configured.")
         client = get_pooled_openai_client(self.api_key, timeout=60.0, base_url=self.base_url)
-        messages = []
-        if system_instruction:
-            messages.append({"role": "system", "content": system_instruction})
-        messages.append({"role": "user", "content": self._build_user_content(prompt, media_parts)})
+        messages = OpenAIProvider._build_chat_messages(
+            prompt,
+            system_instruction=system_instruction,
+            media_parts=media_parts,
+            conversation_turns=conversation_turns,
+        )
         stream = client.chat.completions.create(
             model=self.model,
             messages=messages,
@@ -1268,6 +1327,7 @@ class OfflineMockProvider(BaseAIProvider):
         temperature: float = 0.3,
         max_tokens: int = 2000,
         media_parts: Optional[List[Dict[str, Any]]] = None,
+        conversation_turns: Optional[List[Dict[str, str]]] = None,
     ) -> str:
         if media_parts:
             names = ", ".join(mp.get("filename") or mp.get("mime_type", "file") for mp in media_parts)
@@ -1390,9 +1450,15 @@ class OfflineMockProvider(BaseAIProvider):
         temperature: float = 0.3,
         max_tokens: int = 2000,
         media_parts: Optional[List[Dict[str, Any]]] = None,
+        conversation_turns: Optional[List[Dict[str, str]]] = None,
     ) -> Generator[str, None, None]:
         full_text = self.generate_text(
-            prompt, system_instruction, temperature, max_tokens, media_parts=media_parts
+            prompt,
+            system_instruction,
+            temperature,
+            max_tokens,
+            media_parts=media_parts,
+            conversation_turns=conversation_turns,
         )
         words = full_text.split(" ")
         for i in range(0, len(words), 4):
@@ -1606,6 +1672,7 @@ class AIProviderManager:
         preferred: Optional[str] = None,
         enable_web_search: bool = False,
         web_sources_out: Optional[List[Dict[str, Any]]] = None,
+        conversation_turns: Optional[List[Dict[str, str]]] = None,
     ) -> Tuple[str, str, str, bool]:
         """Executes generation with Gemini primary and Grok fallback (OpenAI optional legacy).
 
@@ -1614,7 +1681,11 @@ class AIProviderManager:
         settings.reload()
         choice = self._effective_choice(preferred)
         order = self._resolve_provider_order(preferred)
-        extra_kwargs: Dict[str, Any] = {"media_parts": media_parts} if media_parts else {}
+        extra_kwargs: Dict[str, Any] = {}
+        if media_parts:
+            extra_kwargs["media_parts"] = media_parts
+        if conversation_turns:
+            extra_kwargs["conversation_turns"] = conversation_turns
         attempted = 0
 
         for name in order:
@@ -1696,11 +1767,16 @@ class AIProviderManager:
         preferred: Optional[str] = None,
         media_parts: Optional[List[Dict[str, Any]]] = None,
         enable_web_search: bool = False,
+        conversation_turns: Optional[List[Dict[str, str]]] = None,
     ) -> Generator[Dict[str, Any], None, None]:
         """Executes streaming generation with Gemini primary -> Grok fallback -> Offline."""
         settings.reload()
         order = self._resolve_provider_order(preferred)
-        extra_kwargs: Dict[str, Any] = {"media_parts": media_parts} if media_parts else {}
+        extra_kwargs: Dict[str, Any] = {}
+        if media_parts:
+            extra_kwargs["media_parts"] = media_parts
+        if conversation_turns:
+            extra_kwargs["conversation_turns"] = conversation_turns
 
         candidates: List[Tuple[str, BaseAIProvider]] = []
         for name in order:

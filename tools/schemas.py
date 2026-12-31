@@ -234,3 +234,98 @@ class UpdateStudyRecommendationsInput(BaseToolArgs):
     focus_topic: Optional[str] = Field(None, description="Optional topic to prioritize in memory & recommendations.")
 
 
+# ============================================================================
+# Connected Application Utility Tool Schemas (Code Battle, IDE, Calendar, Calc, Materials)
+# ============================================================================
+
+class CodeBattleCatalogInput(BaseToolArgs):
+    pass
+
+
+class CodeBattleStartInput(BaseToolArgs):
+    num_problems: int = Field(2, ge=1, le=6, description="Number of coding problems (1-6).")
+    difficulty: str = Field("low", description="Contest difficulty: low, medium, or high.")
+    language: str = Field("python", description="Default programming language (python, c, cpp, java, javascript, rust, go, php).")
+    include_online: bool = Field(True, description="Blend online classic problems alongside checklist problems.")
+    generation_mode: str = Field("smart_mix", description="smart_mix or ai_online.")
+    anti_copy_enabled: bool = Field(True, description="Enable anti-copy focus mode during the contest.")
+    custom_time_minutes: Optional[int] = Field(None, ge=5, le=240, description="Optional custom duration in minutes.")
+
+
+class CodeBattleHistoryInput(BaseToolArgs):
+    limit: int = Field(10, ge=1, le=50, description="Maximum items to return.")
+
+
+class ListSavedProgramsInput(BaseToolArgs):
+    language: Optional[str] = Field(None, description="Optional language filter (e.g., python, cpp, sql, html).")
+    limit: int = Field(20, ge=1, le=100, description="Maximum programs to return.")
+
+
+class SaveCodeProgramInput(BaseToolArgs):
+    title: str = Field(..., min_length=1, max_length=160, description="Descriptive title for the saved program.")
+    language: str = Field("python", description="Language ID (python, c, cpp, java, javascript, html, css, rust, go, php, sql).")
+    code: str = Field(..., min_length=1, description="Complete source code to save into Code IDE.")
+    stdin: str = Field("", description="Optional default custom input (stdin or SQL setup script).")
+    companion_html: Optional[str] = Field(None, description="Optional companion HTML when saving CSS.")
+    test_cases: List[Dict[str, Any]] = Field(default_factory=list, description="Optional sample test cases.")
+
+
+class RunCodeIdeInput(BaseToolArgs):
+    language: str = Field("python", description="Language ID (python, c, cpp, java, javascript, html, css, rust, go, php, sql).")
+    code: str = Field(..., min_length=1, description="Complete source code to compile/execute.")
+    stdin: str = Field("", description="Optional stdin input or SQL setup script.")
+
+
+class GetCalendarEventsInput(BaseToolArgs):
+    semester: Optional[str] = Field(None, description="Optional semester filter.")
+    event_type: Optional[str] = Field(None, description="Optional type filter (CLASSWORK, EXAM, HOLIDAY, LAB, DEADLINE, EVENT).")
+
+
+class AddCalendarEventInput(BaseToolArgs):
+    title: str = Field(..., min_length=1, max_length=200, description="Event title.")
+    event_type: str = Field("EVENT", description="CLASSWORK, EXAM, HOLIDAY, LAB, DEADLINE, or EVENT.")
+    start_date: str = Field(..., description="ISO start date YYYY-MM-DD.")
+    end_date: Optional[str] = Field(None, description="Optional ISO end date YYYY-MM-DD.")
+    semester: str = Field("Current Semester", max_length=60, description="Semester label.")
+    notes: Optional[str] = Field(None, description="Optional details or notes.")
+
+
+class DeleteByIdInput(BaseToolArgs):
+    record_id: int = Field(..., ge=1, description="Numeric ID of the record to delete.")
+
+
+class AddTimetableSlotInput(BaseToolArgs):
+    day_of_week: str = Field(..., description="Monday through Saturday.")
+    start_time: str = Field(..., description="24-hour HH:MM start time (e.g., 09:00).")
+    end_time: str = Field(..., description="24-hour HH:MM end time (e.g., 09:45).")
+    subject_name: str = Field(..., min_length=1, max_length=150, description="Course or period title.")
+    subject_code: Optional[str] = Field(None, max_length=40, description="Optional short code.")
+    period_number: int = Field(1, ge=1, le=12, description="Period index (1-12).")
+    faculty: Optional[str] = Field(None, max_length=120, description="Faculty name (optional).")
+    room: Optional[str] = Field(None, max_length=80, description="Room label (optional).")
+    slot_type: str = Field("LECTURE", description="LECTURE, LAB, TUTORIAL, or BREAK.")
+    semester: str = Field("Current Semester", max_length=60, description="Semester label.")
+    section: str = Field("Section A", max_length=40, description="Section label.")
+
+
+class ScientificCalcInput(BaseToolArgs):
+    operation: str = Field(
+        "eval",
+        description="Operation: eval, linear, quadratic, matrix_add, matrix_mul, matrix_det, matrix_inv, matrix_transpose, stats, base_convert.",
+    )
+    expression: Optional[str] = Field(None, description="Math expression for eval (e.g., 'sin(30) + nCr(5,2) + sqrt(16)').")
+    angle_mode: str = Field("DEG", description="Angle mode for trig/inverse trig: DEG or RAD.")
+    coefficients: Optional[List[float]] = Field(None, description="For linear [a, b] (ax+b=0) or quadratic [a, b, c] (ax^2+bx+c=0).")
+    matrix_a: Optional[List[List[float]]] = Field(None, description="First numeric matrix as list of rows.")
+    matrix_b: Optional[List[List[float]]] = Field(None, description="Second numeric matrix (for matrix_add or matrix_mul).")
+    values: Optional[List[float]] = Field(None, description="Numeric dataset for stats.")
+    value: Optional[str] = Field(None, description="Integer value string for base_convert (e.g., '255' or '1010').")
+    from_base: int = Field(10, description="Source base (2, 8, 10, 16).")
+    to_base: int = Field(2, description="Target base (2, 8, 10, 16).")
+
+
+class ListMaterialsInput(BaseToolArgs):
+    subject_id: Optional[int] = Field(None, description="Optional subject ID filter.")
+    limit: int = Field(30, ge=1, le=100, description="Maximum documents to return.")
+
+

@@ -592,7 +592,12 @@ def add_message(
     return msg
 
 def get_messages(db: Session, conversation_id: int) -> List[Message]:
-    return db.query(Message).filter(Message.conversation_id == conversation_id).order_by(Message.created_at.asc()).all()
+    return (
+        db.query(Message)
+        .filter(Message.conversation_id == conversation_id)
+        .order_by(Message.created_at.asc(), Message.id.asc())
+        .all()
+    )
 
 def update_conversation_title(db: Session, conv_id: int, title: str) -> Optional[Conversation]:
     conv = get_conversation_by_id(db, conv_id)
