@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { Suspense, lazy, useCallback, useEffect, useState } from 'react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { AnimatePresence, MotionConfig, motion } from 'framer-motion';
 import * as Tooltip from '@radix-ui/react-tooltip';
@@ -7,38 +7,122 @@ import { api } from './lib/api';
 import { AuthSessionData } from './types';
 import { AuthGatePage } from './components/auth/AuthGatePage';
 import { AppShell, NavTab } from './components/layout/AppShell';
-import { DashboardView } from './components/dashboard/DashboardView';
-import { ChatView } from './components/chat/ChatView';
-import { MaterialsView } from './components/materials/MaterialsView';
-import { SyllabusView } from './components/syllabus/SyllabusView';
-import { QuizzesView } from './components/quizzes/QuizzesView';
-import { MockExamsView } from './components/mock_exams/MockExamsView';
-import { CodeIdeView } from './components/code/CodeIdeView';
-import { CodeBattleView } from './components/code_battle/CodeBattleView';
-import { ScientificCalculatorView } from './components/calculator/ScientificCalculatorView';
-import { PlannerView } from './components/planner/PlannerView';
-import { CalendarView } from './components/calendar/CalendarView';
-import { GoalsView } from './components/goals/GoalsView';
-import { WeaknessesView } from './components/weaknesses/WeaknessesView';
-import { AnalyticsView } from './components/analytics/AnalyticsView';
-import { ReportsView } from './components/reports/ReportsView';
-import { MemoryView } from './components/memory/MemoryView';
-import { AgentsView } from './components/agents/AgentsView';
-import { SettingsView } from './components/settings/SettingsView';
-import { DiagnosticsView } from './components/diagnostics/DiagnosticsView';
 import { EASE_OUT_EXPO } from './components/ui/Primitives';
+
+const DashboardView = lazy(() => import('./components/dashboard/DashboardView').then((m) => ({ default: m.DashboardView })));
+
+const ChatView = lazy(() => import('./components/chat/ChatView').then((m) => ({ default: m.ChatView })));
+const MaterialsView = lazy(() => import('./components/materials/MaterialsView').then((m) => ({ default: m.MaterialsView })));
+const SyllabusView = lazy(() => import('./components/syllabus/SyllabusView').then((m) => ({ default: m.SyllabusView })));
+const QuizzesView = lazy(() => import('./components/quizzes/QuizzesView').then((m) => ({ default: m.QuizzesView })));
+const MockExamsView = lazy(() => import('./components/mock_exams/MockExamsView').then((m) => ({ default: m.MockExamsView })));
+const CodeIdeView = lazy(() => import('./components/code/CodeIdeView').then((m) => ({ default: m.CodeIdeView })));
+const CodeBattleView = lazy(() => import('./components/code_battle/CodeBattleView').then((m) => ({ default: m.CodeBattleView })));
+const ScientificCalculatorView = lazy(() =>
+  import('./components/calculator/ScientificCalculatorView').then((m) => ({ default: m.ScientificCalculatorView }))
+);
+const PlannerView = lazy(() => import('./components/planner/PlannerView').then((m) => ({ default: m.PlannerView })));
+const CalendarView = lazy(() => import('./components/calendar/CalendarView').then((m) => ({ default: m.CalendarView })));
+const GoalsView = lazy(() => import('./components/goals/GoalsView').then((m) => ({ default: m.GoalsView })));
+const WeaknessesView = lazy(() => import('./components/weaknesses/WeaknessesView').then((m) => ({ default: m.WeaknessesView })));
+const AnalyticsView = lazy(() => import('./components/analytics/AnalyticsView').then((m) => ({ default: m.AnalyticsView })));
+const ReportsView = lazy(() => import('./components/reports/ReportsView').then((m) => ({ default: m.ReportsView })));
+const MemoryView = lazy(() => import('./components/memory/MemoryView').then((m) => ({ default: m.MemoryView })));
+const AgentsView = lazy(() => import('./components/agents/AgentsView').then((m) => ({ default: m.AgentsView })));
+const SettingsView = lazy(() => import('./components/settings/SettingsView').then((m) => ({ default: m.SettingsView })));
+const DiagnosticsView = lazy(() => import('./components/diagnostics/DiagnosticsView').then((m) => ({ default: m.DiagnosticsView })));
 
 const queryClient = new QueryClient();
 
+const TAB_TO_PATH: Record<NavTab, string> = {
+  dashboard: '/dashboard',
+  chat: '/chat',
+  materials: '/materials',
+  syllabus: '/syllabus',
+  quizzes: '/quizzes',
+  mock_exams: '/mock-exams',
+  code_ide: '/code-ide',
+  code_battle: '/code-battle',
+  calculator: '/calculator',
+  planner: '/planner',
+  calendar: '/calendar',
+  goals: '/goals',
+  weaknesses: '/weaknesses',
+  analytics: '/analytics',
+  reports: '/reports',
+  memory: '/memory',
+  agents: '/agents',
+  settings: '/settings',
+  diagnostics: '/diagnostics',
+};
+
+const PATH_TO_TAB: Record<string, NavTab> = {
+  '/': 'dashboard',
+  '/dashboard': 'dashboard',
+  '/chat': 'chat',
+  '/tutor': 'chat',
+  '/materials': 'materials',
+  '/syllabus': 'syllabus',
+  '/quizzes': 'quizzes',
+  '/mock-exams': 'mock_exams',
+  '/mock_exams': 'mock_exams',
+  '/code-ide': 'code_ide',
+  '/code_ide': 'code_ide',
+  '/code-battle': 'code_battle',
+  '/code_battle': 'code_battle',
+  '/calculator': 'calculator',
+  '/planner': 'planner',
+  '/calendar': 'calendar',
+  '/goals': 'goals',
+  '/weaknesses': 'weaknesses',
+  '/analytics': 'analytics',
+  '/reports': 'reports',
+  '/memory': 'memory',
+  '/agents': 'agents',
+  '/settings': 'settings',
+  '/diagnostics': 'diagnostics',
+};
+
+function resolveTabFromLocation(): NavTab {
+  if (typeof window === 'undefined') return 'dashboard';
+  const normalized = window.location.pathname.replace(/\/+$/, '').toLowerCase() || '/';
+  return PATH_TO_TAB[normalized] ?? 'dashboard';
+}
+
+const ViewFallback: React.FC = () => (
+  <div className="h-full w-full min-h-[260px] flex flex-col items-center justify-center gap-2.5 p-8 text-ink-muted">
+    <div className="h-7 w-7 rounded-full border-2 border-focus border-t-transparent animate-spin" />
+    <span className="text-xs font-mono">Loading view...</span>
+  </div>
+);
+
 export const AppContent: React.FC<{ session: AuthSessionData }> = ({ session }) => {
-  const [currentTab, setCurrentTab] = useState<NavTab>('dashboard');
+  const [currentTab, setCurrentTabState] = useState<NavTab>(() => resolveTabFromLocation());
   const [pendingQuizTopic, setPendingQuizTopic] = useState<string | undefined>(undefined);
   const [pendingTutorTopic, setPendingTutorTopic] = useState<string | undefined>(undefined);
+
+  const navigateToTab = useCallback((tab: NavTab) => {
+    setCurrentTabState(tab);
+    if (typeof window !== 'undefined') {
+      const targetPath = TAB_TO_PATH[tab] || '/dashboard';
+      if (window.location.pathname !== targetPath) {
+        window.history.pushState({ tab }, '', targetPath);
+      }
+    }
+  }, []);
+
+  useEffect(() => {
+    const onPopState = () => {
+      setCurrentTabState(resolveTabFromLocation());
+    };
+    window.addEventListener('popstate', onPopState);
+    return () => window.removeEventListener('popstate', onPopState);
+  }, []);
 
   const isFullHeightTab = currentTab === 'chat' || currentTab === 'code_ide' || currentTab === 'code_battle';
 
   return (
-    <AppShell currentTab={currentTab} onSelectTab={setCurrentTab} initialSession={session}>
+    <AppShell currentTab={currentTab} onSelectTab={navigateToTab} initialSession={session}>
       <AnimatePresence mode="wait" initial={false}>
         <motion.div
           key={currentTab}
@@ -48,97 +132,99 @@ export const AppContent: React.FC<{ session: AuthSessionData }> = ({ session }) 
           transition={{ duration: 0.2, ease: EASE_OUT_EXPO }}
           className={isFullHeightTab ? 'h-full w-full' : 'min-h-full w-full'}
         >
-          {currentTab === 'dashboard' && (
-            <DashboardView
-              session={session}
-              onNavigateToChat={() => setCurrentTab('chat')}
-              onNavigateToPlanner={() => setCurrentTab('planner')}
-              onNavigateToQuizzes={() => setCurrentTab('quizzes')}
-              onNavigateToMaterials={() => setCurrentTab('materials')}
-              onNavigateToAnalytics={() => setCurrentTab('analytics')}
-              onNavigateToReports={() => setCurrentTab('reports')}
-              onNavigateToSyllabus={() => setCurrentTab('syllabus')}
-              onNavigateToCalendar={() => setCurrentTab('calendar')}
-            />
-          )}
+          <Suspense fallback={<ViewFallback />}>
+            {currentTab === 'dashboard' && (
+              <DashboardView
+                session={session}
+                onNavigateToChat={() => navigateToTab('chat')}
+                onNavigateToPlanner={() => navigateToTab('planner')}
+                onNavigateToQuizzes={() => navigateToTab('quizzes')}
+                onNavigateToMaterials={() => navigateToTab('materials')}
+                onNavigateToAnalytics={() => navigateToTab('analytics')}
+                onNavigateToReports={() => navigateToTab('reports')}
+                onNavigateToSyllabus={() => navigateToTab('syllabus')}
+                onNavigateToCalendar={() => navigateToTab('calendar')}
+              />
+            )}
 
-          {currentTab === 'chat' && (
-            <ChatView
-              initialTopic={pendingTutorTopic}
-              onInitialTopicConsumed={() => setPendingTutorTopic(undefined)}
-              onStartFocusedPractice={(topic) => {
-                setPendingQuizTopic(topic);
-                setCurrentTab('quizzes');
-              }}
-              onNavigate={(tab) => setCurrentTab(tab as any)}
-            />
-          )}
+            {currentTab === 'chat' && (
+              <ChatView
+                initialTopic={pendingTutorTopic}
+                onInitialTopicConsumed={() => setPendingTutorTopic(undefined)}
+                onStartFocusedPractice={(topic) => {
+                  setPendingQuizTopic(topic);
+                  navigateToTab('quizzes');
+                }}
+                onNavigate={(tab) => navigateToTab(tab as NavTab)}
+              />
+            )}
 
-          {currentTab === 'materials' && <MaterialsView />}
+            {currentTab === 'materials' && <MaterialsView />}
 
-          {currentTab === 'syllabus' && <SyllabusView />}
+            {currentTab === 'syllabus' && <SyllabusView />}
 
-          {currentTab === 'quizzes' && (
-            <QuizzesView
-              initialTopic={pendingQuizTopic}
-              onInitialTopicConsumed={() => setPendingQuizTopic(undefined)}
-            />
-          )}
+            {currentTab === 'quizzes' && (
+              <QuizzesView
+                initialTopic={pendingQuizTopic}
+                onInitialTopicConsumed={() => setPendingQuizTopic(undefined)}
+              />
+            )}
 
-          {currentTab === 'mock_exams' && <MockExamsView />}
+            {currentTab === 'mock_exams' && <MockExamsView />}
 
-          {currentTab === 'code_ide' && <CodeIdeView />}
+            {currentTab === 'code_ide' && <CodeIdeView />}
 
-          {currentTab === 'code_battle' && (
-            <CodeBattleView
-              username={session.user.username}
-              onAskTutor={(prompt) => {
-                setPendingTutorTopic(prompt);
-                setCurrentTab('chat');
-              }}
-            />
-          )}
+            {currentTab === 'code_battle' && (
+              <CodeBattleView
+                username={session.user.username}
+                onAskTutor={(prompt) => {
+                  setPendingTutorTopic(prompt);
+                  navigateToTab('chat');
+                }}
+              />
+            )}
 
-          {currentTab === 'calculator' && (
-            <ScientificCalculatorView
-              storageScope={String(session.user.id)}
-              onAskTutor={(prompt) => {
-                setPendingTutorTopic(prompt);
-                setCurrentTab('chat');
-              }}
-            />
-          )}
+            {currentTab === 'calculator' && (
+              <ScientificCalculatorView
+                storageScope={String(session.user.id)}
+                onAskTutor={(prompt) => {
+                  setPendingTutorTopic(prompt);
+                  navigateToTab('chat');
+                }}
+              />
+            )}
 
-          {currentTab === 'planner' && <PlannerView />}
+            {currentTab === 'planner' && <PlannerView />}
 
-          {currentTab === 'calendar' && <CalendarView />}
+            {currentTab === 'calendar' && <CalendarView />}
 
-          {currentTab === 'goals' && <GoalsView />}
+            {currentTab === 'goals' && <GoalsView />}
 
-          {currentTab === 'weaknesses' && (
-            <WeaknessesView
-              onPracticeTopic={(topicName) => {
-                setPendingQuizTopic(topicName);
-                setCurrentTab('quizzes');
-              }}
-              onAskTutor={(topicName) => {
-                setPendingTutorTopic(topicName);
-                setCurrentTab('chat');
-              }}
-            />
-          )}
+            {currentTab === 'weaknesses' && (
+              <WeaknessesView
+                onPracticeTopic={(topicName) => {
+                  setPendingQuizTopic(topicName);
+                  navigateToTab('quizzes');
+                }}
+                onAskTutor={(topicName) => {
+                  setPendingTutorTopic(topicName);
+                  navigateToTab('chat');
+                }}
+              />
+            )}
 
-          {currentTab === 'analytics' && <AnalyticsView />}
+            {currentTab === 'analytics' && <AnalyticsView />}
 
-          {currentTab === 'reports' && <ReportsView />}
+            {currentTab === 'reports' && <ReportsView />}
 
-          {currentTab === 'memory' && <MemoryView />}
+            {currentTab === 'memory' && <MemoryView />}
 
-          {currentTab === 'agents' && <AgentsView />}
+            {currentTab === 'agents' && <AgentsView />}
 
-          {currentTab === 'settings' && <SettingsView />}
+            {currentTab === 'settings' && <SettingsView />}
 
-          {currentTab === 'diagnostics' && <DiagnosticsView />}
+            {currentTab === 'diagnostics' && <DiagnosticsView />}
+          </Suspense>
         </motion.div>
       </AnimatePresence>
     </AppShell>

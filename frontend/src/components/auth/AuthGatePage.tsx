@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useState } from 'react';
 import {
   Sparkles,
   CalendarClock,
@@ -7,8 +7,10 @@ import {
   ShieldCheck,
   Sun,
   Moon,
+  Download,
 } from 'lucide-react';
 import { useTheme } from '../../context/ThemeContext';
+import { useInstallPrompt } from '../../hooks/useInstallPrompt';
 import { BentoCard } from '../ui/Primitives';
 import { AuthFormPanel } from './AuthFormPanel';
 
@@ -21,7 +23,7 @@ const HIGHLIGHTS = [
   {
     icon: BrainCircuit,
     title: 'Grounded AI Academic Tutor',
-    desc: 'Answers grounded in your uploaded PDFs, slides, and syllabus topics with follow-up study guidance.',
+    desc: 'Multi-turn tutoring grounded in your uploaded PDFs, slides, and syllabus topics with live web research when needed.',
   },
   {
     icon: CalendarClock,
@@ -30,13 +32,13 @@ const HIGHLIGHTS = [
   },
   {
     icon: Target,
-    title: 'Adaptive Quizzes & Weak Topics',
-    desc: 'Measures accuracy across attempts and surfaces targeted practice for lagging concepts.',
+    title: 'Code IDE, Battles & Quizzes',
+    desc: 'Practice in an 11-language compiler, timed Code Battles, adaptive quizzes, and an engineering calculator.',
   },
   {
     icon: ShieldCheck,
     title: 'Isolated Student Workspaces',
-    desc: 'Every account keeps its own subjects, academic profile, calendar, notes, and AI memory.',
+    desc: 'Every account keeps its own subjects, academic profile, calendar, notes, saved code, and AI memory.',
   },
 ];
 
@@ -45,34 +47,48 @@ export const AuthGatePage: React.FC<AuthGatePageProps> = ({
   initialMode = 'login',
 }) => {
   const { theme, toggleTheme } = useTheme();
+  const install = useInstallPrompt();
+  const [authMode, setAuthMode] = useState<'login' | 'register'>(initialMode);
 
   return (
     <div className="min-h-[100dvh] w-full bg-canvas ambient-canvas text-ink flex flex-col font-sans">
       {/* Compact Top Header */}
-      <header className="w-full max-w-6xl mx-auto px-4 sm:px-6 pt-5 pb-2 flex items-center justify-between">
+      <header className="w-full max-w-6xl mx-auto px-4 sm:px-6 pt-5 pb-2 flex items-center justify-between gap-2">
         <div className="flex items-center gap-2.5">
           <div className="h-9 w-9 rounded-xl bg-gradient-to-br from-[#7C5CBF] to-[#B695E6] flex items-center justify-center text-white shadow-sm ring-1 ring-white/20">
             <Sparkles size={17} />
           </div>
           <div className="leading-tight">
             <span className="font-heading font-bold text-base text-ink block tracking-tight">
-              ASIP V2.0
+              AI Student Copilot
             </span>
             <span className="text-[10px] text-ink-muted block font-medium tracking-wider uppercase">
-              Autonomous Student Copilot
+              Autonomous Study Agent 3.0
             </span>
           </div>
         </div>
 
-        <button
-          type="button"
-          onClick={toggleTheme}
-          aria-label={theme === 'dark' ? 'Switch to light mode' : 'Switch to dark mode'}
-          className="px-3 py-2 rounded-xl border border-border glass-surface hover:border-focus/40 text-xs font-medium text-ink flex items-center gap-1.5 transition-colors"
-        >
-          {theme === 'dark' ? <Sun size={14} className="text-spark" /> : <Moon size={14} className="text-focus" />}
-          <span className="hidden sm:inline">{theme === 'dark' ? 'Light Mode' : 'Dark Mode'}</span>
-        </button>
+        <div className="flex items-center gap-2">
+          {install.canPrompt && (
+            <button
+              type="button"
+              onClick={() => void install.promptInstall()}
+              className="hidden sm:inline-flex px-3 py-2 rounded-xl border border-focus/30 bg-focus/10 hover:bg-focus/15 text-xs font-medium text-focus items-center gap-1.5 transition-colors"
+            >
+              <Download size={14} />
+              <span>Install App</span>
+            </button>
+          )}
+          <button
+            type="button"
+            onClick={toggleTheme}
+            aria-label={theme === 'dark' ? 'Switch to light mode' : 'Switch to dark mode'}
+            className="px-3 py-2 rounded-xl border border-border glass-surface hover:border-focus/40 text-xs font-medium text-ink flex items-center gap-1.5 transition-colors"
+          >
+            {theme === 'dark' ? <Sun size={14} className="text-spark" /> : <Moon size={14} className="text-focus" />}
+            <span className="hidden sm:inline">{theme === 'dark' ? 'Light Mode' : 'Dark Mode'}</span>
+          </button>
+        </div>
       </header>
 
       {/* Main Split Onboarding + Auth Card */}
@@ -85,11 +101,11 @@ export const AuthGatePage: React.FC<AuthGatePageProps> = ({
                 Personalized Study Workspace
               </span>
               <h1 className="font-heading font-bold text-3xl sm:text-4xl text-ink tracking-tight leading-[1.15]">
-                Sign in or create an account to launch your AI study hub.
+                Your all-in-one AI workspace for studying, coding & exams.
               </h1>
               <p className="text-sm text-ink-muted leading-relaxed max-w-xl">
-                Just like a personalized mobile portal, your subjects, timetable, uploaded notes,
-                quiz scores, and AI agent plans stay synced exclusively inside your student account.
+                Keep your subjects, timetable, uploaded notes, coding practice, quiz scores, and AI
+                agent plans synced securely inside one focused student workspace.
               </p>
             </div>
 
@@ -123,20 +139,34 @@ export const AuthGatePage: React.FC<AuthGatePageProps> = ({
               />
               <div className="relative space-y-1">
                 <h2 className="font-heading font-bold text-xl text-ink tracking-tight">
-                  Welcome Back, Scholar
+                  {authMode === 'register' ? 'Create Your Account' : 'Welcome Back, Scholar'}
                 </h2>
                 <p className="text-xs text-ink-muted">
-                  Existing students sign in below; new users can register in seconds.
+                  {authMode === 'register'
+                    ? 'Set up your personal study workspace in seconds — academic details are optional.'
+                    : 'Sign in below to access your synced subjects, chats, code, and study plans.'}
                 </p>
               </div>
 
               <div className="relative">
-                <AuthFormPanel onAuthenticated={onAuthenticated} defaultMode={initialMode} />
+                <AuthFormPanel
+                  onAuthenticated={onAuthenticated}
+                  defaultMode={initialMode}
+                  onModeChange={setAuthMode}
+                />
               </div>
             </BentoCard>
           </div>
         </div>
       </main>
+
+      <footer className="w-full max-w-6xl mx-auto px-4 sm:px-6 pb-5 pt-2 flex flex-wrap items-center justify-between gap-2 text-[11px] text-ink-muted border-t border-border/40">
+        <span>AI Student Copilot · Study Agent 3.0</span>
+        <span className="flex items-center gap-1.5">
+          <ShieldCheck size={12} className="text-good" />
+          <span>PBKDF2-SHA256 Auth · Isolated User Data · Installable PWA</span>
+        </span>
+      </footer>
     </div>
   );
 };

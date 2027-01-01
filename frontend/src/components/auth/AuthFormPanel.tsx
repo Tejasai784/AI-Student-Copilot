@@ -14,6 +14,7 @@ import { api } from '../../lib/api';
 interface AuthFormPanelProps {
   onAuthenticated: () => void;
   defaultMode?: 'login' | 'register';
+  onModeChange?: (mode: 'login' | 'register') => void;
   submitLoginLabel?: string;
   submitRegisterLabel?: string;
 }
@@ -21,6 +22,7 @@ interface AuthFormPanelProps {
 export const AuthFormPanel: React.FC<AuthFormPanelProps> = ({
   onAuthenticated,
   defaultMode = 'login',
+  onModeChange,
   submitLoginLabel = 'Sign In to Workspace',
   submitRegisterLabel = 'Create Account & Continue',
 }) => {
@@ -43,6 +45,7 @@ export const AuthFormPanel: React.FC<AuthFormPanelProps> = ({
   const handleModeChange = (nextMode: 'login' | 'register') => {
     setMode(nextMode);
     setErrorMsg(null);
+    onModeChange?.(nextMode);
   };
 
   const handleSubmit = async (e: React.FormEvent) => {
@@ -155,8 +158,8 @@ export const AuthFormPanel: React.FC<AuthFormPanelProps> = ({
             onChange={(e) => setUsername(e.target.value)}
             placeholder={
               mode === 'register'
-                ? 'e.g. Tejasai_10'
-                : 'e.g. Tejasai_10 or student@university.edu'
+                ? 'e.g. alex_dev'
+                : 'e.g. alex_dev or student@university.edu'
             }
             autoCapitalize="none"
             autoCorrect="off"
@@ -178,7 +181,7 @@ export const AuthFormPanel: React.FC<AuthFormPanelProps> = ({
                 type="text"
                 value={fullName}
                 onChange={(e) => setFullName(e.target.value)}
-                placeholder="e.g. Teja Sai"
+                placeholder="e.g. Alex Kumar"
                 autoComplete="name"
                 className={inputClass}
                 required
@@ -214,6 +217,7 @@ export const AuthFormPanel: React.FC<AuthFormPanelProps> = ({
               value={password}
               onChange={(e) => setPassword(e.target.value)}
               placeholder="Minimum 6 characters"
+              minLength={mode === 'register' ? 6 : undefined}
               autoComplete={mode === 'register' ? 'new-password' : 'current-password'}
               className={`${inputClass} pr-10`}
               required
@@ -235,7 +239,7 @@ export const AuthFormPanel: React.FC<AuthFormPanelProps> = ({
               <BookOpen size={13} className="text-focus" />
               <span>Academic Details (shown on your Dashboard)</span>
             </div>
-            <div className="grid grid-cols-2 gap-2.5">
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
               <div>
                 <label htmlFor="auth-course" className="block text-[11px] font-medium text-ink-muted mb-1">
                   Course / Program

@@ -224,7 +224,7 @@ export const AppShell: React.FC<AppShellProps> = ({
                   className="leading-tight whitespace-nowrap"
                 >
                   <span className="font-heading font-bold text-[15px] text-ink block tracking-tight">
-                    ASIP V2.0
+                    ASIP 3.0
                   </span>
                   <span className="text-[10px] text-ink-muted block font-medium tracking-wide uppercase">
                     Student Copilot
@@ -487,7 +487,7 @@ export const AppShell: React.FC<AppShellProps> = ({
                   <Sparkles size={15} />
                 </div>
                 <Dialog.Title className="font-heading font-bold text-base text-ink">
-                  ASIP V2.0
+                  ASIP 3.0
                 </Dialog.Title>
               </div>
               <Dialog.Close asChild>
