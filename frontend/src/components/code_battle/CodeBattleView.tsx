@@ -192,6 +192,7 @@ export const CodeBattleView: React.FC<CodeBattleViewProps> = ({ username, onAskT
   const [sampleResults, setSampleResults] = useState<Record<number, CodeBattleSampleRunResponse>>({});
   const [submitting, setSubmitting] = useState(false);
   const [confirmSubmitOpen, setConfirmSubmitOpen] = useState(false);
+  const [confirmLeaveOpen, setConfirmLeaveOpen] = useState(false);
   const [saveState, setSaveState] = useState<'idle' | 'saving' | 'saved'>('idle');
   const [integrityToast, setIntegrityToast] = useState<string | null>(null);
   const [integrityCounts, setIntegrityCounts] = useState({
@@ -578,6 +579,33 @@ export const CodeBattleView: React.FC<CodeBattleViewProps> = ({ username, onAskT
     }
   };
 
+  const handleLeaveToHub = () => {
+    if (saveTimerRef.current) {
+      window.clearTimeout(saveTimerRef.current);
+      saveTimerRef.current = null;
+    }
+    const curBattle = battleRef.current;
+    const curProb = curBattle?.problems[activeProblemIdx];
+    const curDraft = curProb ? draftsRef.current[String(curProb.id)] : undefined;
+    if (curBattle && curProb && curDraft) {
+      void api
+        .saveCodeBattleDraft(curBattle.id, {
+          problem_id: curProb.id,
+          language: curDraft.language,
+          code: curDraft.code,
+        })
+        .catch(() => {});
+    }
+    if (document.fullscreenElement) {
+      document.exitFullscreen().catch(() => {});
+    }
+    setConfirmLeaveOpen(false);
+    setBattle(null);
+    setViewMode('hub');
+    setHubTab('history');
+    void loadHubData();
+  };
+
   const toggleFullscreen = () => {
     if (document.fullscreenElement) {
       document.exitFullscreen().catch(() => {});
@@ -651,6 +679,17 @@ export const CodeBattleView: React.FC<CodeBattleViewProps> = ({ username, onAskT
         {/* Top Arena Bar */}
         <header className="flex-shrink-0 border-b glass-surface-strong px-3 md:px-4 py-2 flex flex-wrap items-center justify-between gap-2">
           <div className="flex items-center gap-2 min-w-0">
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              onClick={() => setConfirmLeaveOpen(true)}
+              className="gap-1 px-2.5 h-8 text-xs flex-shrink-0"
+              title="Leave battle arena and return to Code Battle hub"
+            >
+              <ArrowLeft size={13} />
+              <span className="hidden sm:inline">Leave</span>
+            </Button>
             <div className="h-8 w-8 rounded-xl bg-gradient-to-br from-focus to-indigo-500 text-white flex items-center justify-center flex-shrink-0">
               <Swords size={15} />
             </div>
@@ -1066,6 +1105,31 @@ export const CodeBattleView: React.FC<CodeBattleViewProps> = ({ username, onAskT
                 <Button type="button" disabled={submitting} onClick={() => void handleSubmitBattle(false)}>
                   {submitting ? <Loader2 size={14} className="animate-spin" /> : <Send size={14} />}
                   <span>Submit &amp; Grade All</span>
+                </Button>
+              </div>
+            </Dialog.Content>
+          </Dialog.Portal>
+        </Dialog.Root>
+
+        {/* Leave Arena Confirmation Modal */}
+        <Dialog.Root open={confirmLeaveOpen} onOpenChange={setConfirmLeaveOpen}>
+          <Dialog.Portal>
+            <Dialog.Overlay className="fixed inset-0 z-50 bg-black/55 backdrop-blur-sm" />
+            <Dialog.Content className="fixed left-1/2 top-1/2 z-50 w-[92vw] max-w-md -translate-x-1/2 -translate-y-1/2 rounded-3xl border border-border bg-surface p-6 shadow-2xl space-y-4 focus:outline-none">
+              <Dialog.Title className="font-heading font-bold text-lg text-ink">
+                Leave Code Battle?
+              </Dialog.Title>
+              <Dialog.Description className="text-xs text-ink-muted leading-relaxed">
+                Your latest code drafts are auto-saved. You can return to the Code Battle hub and resume this
+                session from the <strong className="text-ink">History</strong> tab while the timer is still running.
+              </Dialog.Description>
+              <div className="flex items-center justify-end gap-2 pt-2">
+                <Button type="button" variant="outline" onClick={() => setConfirmLeaveOpen(false)}>
+                  Keep Coding
+                </Button>
+                <Button type="button" variant="destructive" onClick={handleLeaveToHub}>
+                  <ArrowLeft size={14} />
+                  <span>Leave to Hub</span>
                 </Button>
               </div>
             </Dialog.Content>

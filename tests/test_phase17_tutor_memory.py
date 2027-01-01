@@ -15,6 +15,7 @@ from backend.routers.chat import _load_recent_turns, _load_student_memory_contex
 from database.crud import add_message, create_conversation, ensure_default_user, save_memory
 from database.database import Base
 from models.ai_provider import GeminiProvider, OpenAIProvider
+from tools.web_research import _select_diverse_sources
 from services.tutor_service import (
     _build_web_research_prompt,
     build_retrieval_query,
@@ -86,7 +87,26 @@ def test_followup_detection_and_web_suppression():
     assert should_use_web_research("give the corrected code", relevant_chunks=[], has_history=True) is False
     assert should_use_web_research("give the full code", relevant_chunks=[], has_history=True) is False
     assert should_use_web_research("fix that bug", relevant_chunks=[], has_history=True) is False
+    assert should_use_web_research("explain the pseudo code for binary search", relevant_chunks=[], has_history=False) is False
     assert should_use_web_research("explain the pseudo code for binary search", relevant_chunks=[], has_history=True) is False
+
+    # Low-quality dictionary / pinboard domains filtered out on technical queries
+    filtered = _select_diverse_sources(
+        "explain binary search algorithm",
+        [
+            {"title": "Binary Search - Cambridge Dictionary", "url": "https://dictionary.cambridge.org/dictionary/english/binary", "domain": "dictionary.cambridge.org", "snippet": "binary search meaning"},
+            {"title": "Binary search algorithm", "url": "https://en.wikipedia.org/wiki/Binary_search", "domain": "en.wikipedia.org", "snippet": "Binary search finds the position of a target value."},
+        ],
+    )
+    assert [s["domain"] for s in filtered] == ["en.wikipedia.org"]
+    # Explicit dictionary queries still allow dictionary domains
+    dict_allowed = _select_diverse_sources(
+        "dictionary definition of heuristic",
+        [
+            {"title": "heuristic - Cambridge Dictionary", "url": "https://dictionary.cambridge.org/dictionary/english/heuristic", "domain": "dictionary.cambridge.org", "snippet": "heuristic meaning"},
+        ],
+    )
+    assert len(dict_allowed) == 1
     # Explicit online search still runs even with history
     assert should_use_web_research("search online for circular queue complexity", relevant_chunks=[], has_history=True) is True
     # Standalone external question without history still triggers web search

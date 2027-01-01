@@ -306,15 +306,17 @@ def should_use_web_research(
     if _WORKSPACE_ONLY_RE.search(clean):
         return False
 
-    # Do not run blind web searches on follow-ups or standard coding/algorithm prompts when history exists
+    # Classic CS algorithm / data structure / pseudocode prompts don't need noisy web scraping unless explicitly asked
+    if _NEW_TOPIC_CS_RE.search(clean):
+        return False
+
+    # Do not run blind web searches on follow-ups or short vague prompts when history exists
     if has_history:
         if is_followup_message(clean, has_history=True):
             return False
         words = re.findall(r"[a-zA-Z0-9_+#]+", clean.lower())
         non_generic = [w for w in words if w not in _GENERIC_CODE_WORDS and len(w) >= 3]
         if len(non_generic) < 2:
-            return False
-        if _NEW_TOPIC_CS_RE.search(clean):
             return False
 
     if has_attachments and len(clean.split()) <= 16:

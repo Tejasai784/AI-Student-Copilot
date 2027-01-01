@@ -649,18 +649,51 @@ def _fetch_page_content(url: str, max_chars: int = 1500) -> str:
         return ""
 
 
+_LOW_QUALITY_DOMAINS = {
+    "dictionary.cambridge.org",
+    "merriam-webster.com",
+    "dictionary.com",
+    "collinsdictionary.com",
+    "oxfordlearnersdictionaries.com",
+    "thesaurus.com",
+    "vocabulary.com",
+    "urbandictionary.com",
+    "wordreference.com",
+    "wiktionary.org",
+    "en.wiktionary.org",
+    "pinterest.com",
+    "pathwalla.com",
+}
+_DICTIONARY_INTENT_RE = re.compile(r"\b(dictionary|synonym|synonyms|antonym|antonyms|pronunciation|etymology|spelling)\b", re.I)
+
+
+def _is_low_quality_domain(domain: str, query: str) -> bool:
+    """Filters dictionary/thesaurus/pinboard noise unless the student explicitly asks for a dictionary lookup."""
+    dom = (domain or "").strip().lower()
+    if not dom or _DICTIONARY_INTENT_RE.search(query or ""):
+        return False
+    if dom in _LOW_QUALITY_DOMAINS:
+        return True
+    if dom.startswith("dictionary.") or dom.endswith(".dictionary.com"):
+        return True
+    return False
+
+
 def _select_diverse_sources(
     query: str,
     candidates: List[Dict[str, str]],
     max_sources: int = 4,
 ) -> List[Dict[str, str]]:
-    """Scores relevance, deduplicates by URL, and balances across distinct domains."""
+    """Scores relevance, filters low-quality noise domains, deduplicates by URL, and balances across distinct domains."""
     keywords = _extract_keywords(query, max_terms=5)
     seen_urls = set()
     scored: List[tuple[int, Dict[str, str]]] = []
     for c in candidates:
         u = (c.get("url") or "").strip()
         if not u or u in seen_urls or not is_safe_public_url(u):
+            continue
+        dom = c.get("domain") or extract_domain(u)
+        if _is_low_quality_domain(dom, query):
             continue
         seen_urls.add(u)
         rel = _relevance_score(keywords, c)
